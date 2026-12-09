@@ -1,8 +1,88 @@
-import Tesseract from 'tesseract.js';
+import { createWorker } from 'tesseract.js';
+
+function preprocessImageForOCR(dataUrl, mode = 'rekening') {
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => {
+      const canvas = document.createElement('canvas');
+      const ctx = canvas.getContext('2d');
+
+      if (mode === 'rekening') {
+        // Ambil area tengah yang lebih aman untuk foto wide/jarak sedang
+        const cropX = Math.round(img.width * 0.15);
+        const cropY = Math.round(img.height * 0.15);
+        const cropW = Math.round(img.width * 0.75);
+        const cropH = Math.round(img.height * 0.55);
+
+        // Upscale 1.5x tanpa blur agar font 13 digit lebih tegas
+        const scale = 1.5;
+        canvas.width = Math.round(cropW * scale);
+        canvas.height = Math.round(cropH * scale);
+        ctx.drawImage(img, cropX, cropY, cropW, cropH, 0, 0, canvas.width, canvas.height);
+
+        const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+        const data = imageData.data;
+
+        // Hitung rata-rata kecerahan (luminance) khusus area dalam crop
+        let sum = 0;
+        let count = 0;
+        for (let i = 0; i < data.length; i += 16) {
+          const lum = 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
+          // Abaikan piksel casing hitam pekat (< 50)
+          if (lum > 50) {
+            sum += lum;
+            count++;
+          }
+        }
+        const avgScreenLum = count > 0 ? sum / count : 130;
+
+        // Teks nomor rekening di layar Livin' selalu lebih terang (+18 poin) dari rata-rata background layarnya
+        const threshold = avgScreenLum + 18;
+
+        for (let i = 0; i < data.length; i += 4) {
+          const lum = 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
+          // Invert biner adaptif: teks terang jadi hitam pekat (0), background layar jadi putih bersih (255)
+          const val = lum > threshold ? 0 : 255;
+          data[i] = val;
+          data[i + 1] = val;
+          data[i + 2] = val;
+        }
+
+        ctx.putImageData(imageData, 0, 0);
+      } else {
+        // Mode Outlet (plang/stiker)
+        canvas.width = img.width;
+        canvas.height = img.height;
+        ctx.drawImage(img, 0, 0);
+
+        const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+        const data = imageData.data;
+        const contrast = 1.5;
+        const intercept = 128 * (1 - contrast);
+
+        for (let i = 0; i < data.length; i += 4) {
+          const gray = 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
+          const adjusted = Math.min(255, Math.max(0, gray * contrast + intercept));
+          data[i] = adjusted;
+          data[i + 1] = adjusted;
+          data[i + 2] = adjusted;
+        }
+        ctx.putImageData(imageData, 0, 0);
+      }
+
+      resolve(canvas.toDataURL('image/png'));
+    };
+    img.onerror = () => resolve(dataUrl);
+    img.src = dataUrl;
+  });
+}
 
 export async function extractTextFromImage(imageDataUrl, mode = 'rekening', onProgress) {
+  let worker = null;
   try {
-    const result = await Tesseract.recognize(imageDataUrl, 'eng', {
+    const processedUrl = await preprocessImageForOCR(imageDataUrl, mode);
+
+    worker = await createWorker('eng', 1, {
       logger: (m) => {
         if (m.status === 'recognizing text' && onProgress) {
           onProgress(Math.round(m.progress * 100));
@@ -10,12 +90,40 @@ export async function extractTextFromImage(imageDataUrl, mode = 'rekening', onPr
       },
     });
 
-    const rawText = result.data.text || '';
+    if (mode === 'rekening') {
+      // Cara resmi Tesseract.js v5 mengunci pengenalan khusus angka
+      await worker.setParameters({
+        tessedit_char_whitelist: '0123456789',
+      });
+    }
+
+    const { data } = await worker.recognize(processedUrl);
+    const rawText = data.text || '';
+    console.log('[L-Rekap OCR Raw]:', rawText);
 
     if (mode === 'rekening') {
-      const cleaned = rawText.replace(/[\s-]/g, '');
-      const match = cleaned.match(/\d{10,13}/);
-      return match ? match[0] : '';
+      const lines = rawText.split('\n');
+
+      for (const line of lines) {
+        const digitsOnly = line.replace(/\D/g, '');
+        if (digitsOnly.length < 10) continue;
+
+        // Prioritas 1: Nomor rekening Mandiri 13 digit (diawali 1 atau 0, potong ikon copy di kanan)
+        const mandiri13 = digitsOnly.match(/[01]\d{12}/);
+        if (mandiri13) return mandiri13[0];
+
+        // Prioritas 2: Deretan 10-13 digit angka lainnya
+        const generalMatch = digitsOnly.match(/\d{10,13}/);
+        if (generalMatch) return generalMatch[0];
+      }
+
+      // Fallback seluruh teks
+      const allDigits = rawText.replace(/\D/g, '');
+      const fallback13 = allDigits.match(/[01]\d{12}/);
+      if (fallback13) return fallback13[0];
+
+      const fallbackAny = allDigits.match(/\d{10,13}/);
+      return fallbackAny ? fallbackAny[0] : '';
     }
 
     if (mode === 'outlet') {
@@ -31,5 +139,9 @@ export async function extractTextFromImage(imageDataUrl, mode = 'rekening', onPr
   } catch (error) {
     console.error('OCR Error:', error);
     return '';
+  } finally {
+    if (worker) {
+      await worker.terminate();
+    }
   }
 }
