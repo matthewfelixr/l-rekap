@@ -8,6 +8,7 @@ import {
   Building2,
   CreditCard,
   Image as ImageIcon,
+  Camera,
   QrCode,
   Trash2,
   Pencil,
@@ -47,8 +48,11 @@ export default function App() {
   const [scanProgress, setScanProgress] = useState(0);
   const [isExporting, setIsExporting] = useState(false);
 
-  const fileInput1Ref = useRef(null);
-  const fileInput2Ref = useRef(null);
+  // Refs terpisah untuk Kamera (capture="environment") dan Galeri/Storage HP
+  const cameraInput1Ref = useRef(null);
+  const galleryInput1Ref = useRef(null);
+  const cameraInput2Ref = useRef(null);
+  const galleryInput2Ref = useRef(null);
 
   useEffect(() => {
     async function bootstrap() {
@@ -266,16 +270,24 @@ export default function App() {
             <span>L' Rekap • KC Falatehan</span>
           </div>
 
+          {/* SLOT 1: NOMOR REKENING */}
           <div className="mb-4">
             <label className="flex items-center gap-2 text-sm font-semibold text-slate-800 mb-2">
               <CreditCard className="w-4 h-4 text-slate-600" />
               <span>Nomor rekening</span>
             </label>
             <input
-              ref={fileInput1Ref}
+              ref={cameraInput1Ref}
               type="file"
               accept="image/*"
               capture="environment"
+              onChange={(e) => handlePhotoUpload(e, 1, 'rekening')}
+              className="hidden"
+            />
+            <input
+              ref={galleryInput1Ref}
+              type="file"
+              accept="image/*"
               onChange={(e) => handlePhotoUpload(e, 1, 'rekening')}
               className="hidden"
             />
@@ -283,6 +295,7 @@ export default function App() {
               <div className="relative rounded-xl overflow-hidden border border-slate-200 bg-slate-50">
                 <img src={photo1} alt="Bukti Rekening" className="w-full h-44 object-cover" />
                 <button
+                  type="button"
                   onClick={() => setPhoto1(null)}
                   className="absolute bottom-2.5 right-2.5 p-2 bg-white/95 rounded-lg shadow border border-slate-200 text-slate-700 hover:text-red-600"
                 >
@@ -290,27 +303,51 @@ export default function App() {
                 </button>
               </div>
             ) : (
-              <button
-                onClick={() => fileInput1Ref.current?.click()}
-                className="w-full h-36 rounded-xl border-2 border-dashed border-slate-300 bg-slate-50 hover:bg-slate-100 flex flex-col items-center justify-center text-slate-500 gap-1.5"
-              >
-                <CreditCard className="w-7 h-7 text-blue-700" />
-                <span className="text-sm font-medium text-slate-700">Foto Layar Detail Rekening</span>
-                <span className="text-xs text-slate-400">Otomatis membaca nomor rekening</span>
-              </button>
+              <div className="w-full p-4 rounded-xl border-2 border-dashed border-slate-300 bg-slate-50 flex flex-col items-center justify-center text-center gap-3">
+                <div>
+                  <div className="text-sm font-semibold text-slate-700">Layar Detail Rekening</div>
+                  <div className="text-xs text-slate-400">Otomatis membaca nomor rekening</div>
+                </div>
+                <div className="grid grid-cols-2 gap-2.5 w-full">
+                  <button
+                    type="button"
+                    onClick={() => cameraInput1Ref.current?.click()}
+                    className="py-2.5 px-3 rounded-lg bg-blue-700 hover:bg-blue-800 text-white text-xs font-semibold flex items-center justify-center gap-1.5 shadow-sm transition"
+                  >
+                    <Camera className="w-4 h-4" />
+                    <span>Ambil Foto</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => galleryInput1Ref.current?.click()}
+                    className="py-2.5 px-3 rounded-lg bg-white hover:bg-slate-100 border border-slate-300 text-slate-700 text-xs font-semibold flex items-center justify-center gap-1.5 shadow-sm transition"
+                  >
+                    <ImageIcon className="w-4 h-4 text-blue-700" />
+                    <span>Dari Galeri</span>
+                  </button>
+                </div>
+              </div>
             )}
           </div>
 
+          {/* SLOT 2: DOKUMENTASI NASABAH */}
           <div className="mb-5">
             <label className="flex items-center gap-2 text-sm font-semibold text-slate-800 mb-2">
               <ImageIcon className="w-4 h-4 text-slate-600" />
               <span>Dokumentasi</span>
             </label>
             <input
-              ref={fileInput2Ref}
+              ref={cameraInput2Ref}
               type="file"
               accept="image/*"
               capture="environment"
+              onChange={(e) => handlePhotoUpload(e, 2, 'rekening')}
+              className="hidden"
+            />
+            <input
+              ref={galleryInput2Ref}
+              type="file"
+              accept="image/*"
               onChange={(e) => handlePhotoUpload(e, 2, 'rekening')}
               className="hidden"
             />
@@ -318,6 +355,7 @@ export default function App() {
               <div className="relative rounded-xl overflow-hidden border border-slate-200 bg-slate-50">
                 <img src={photo2} alt="Dokumentasi" className="w-full h-44 object-cover" />
                 <button
+                  type="button"
                   onClick={() => setPhoto2(null)}
                   className="absolute bottom-2.5 right-2.5 p-2 bg-white/95 rounded-lg shadow border border-slate-200 text-slate-700 hover:text-red-600"
                 >
@@ -325,13 +363,27 @@ export default function App() {
                 </button>
               </div>
             ) : (
-              <button
-                onClick={() => fileInput2Ref.current?.click()}
-                className="w-full h-32 rounded-xl border-2 border-dashed border-slate-300 bg-slate-50 hover:bg-slate-100 flex flex-col items-center justify-center text-slate-500 gap-1.5"
-              >
-                <ImageIcon className="w-7 h-7 text-slate-500" />
-                <span className="text-sm font-medium text-slate-700">Foto Dokumentasi Nasabah</span>
-              </button>
+              <div className="w-full p-4 rounded-xl border-2 border-dashed border-slate-300 bg-slate-50 flex flex-col items-center justify-center text-center gap-3">
+                <div className="text-sm font-semibold text-slate-700">Foto Dokumentasi Nasabah</div>
+                <div className="grid grid-cols-2 gap-2.5 w-full">
+                  <button
+                    type="button"
+                    onClick={() => cameraInput2Ref.current?.click()}
+                    className="py-2.5 px-3 rounded-lg bg-slate-800 hover:bg-slate-900 text-white text-xs font-semibold flex items-center justify-center gap-1.5 shadow-sm transition"
+                  >
+                    <Camera className="w-4 h-4" />
+                    <span>Ambil Foto</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => galleryInput2Ref.current?.click()}
+                    className="py-2.5 px-3 rounded-lg bg-white hover:bg-slate-100 border border-slate-300 text-slate-700 text-xs font-semibold flex items-center justify-center gap-1.5 shadow-sm transition"
+                  >
+                    <ImageIcon className="w-4 h-4 text-slate-600" />
+                    <span>Dari Galeri</span>
+                  </button>
+                </div>
+              </div>
             )}
           </div>
 
@@ -403,16 +455,24 @@ export default function App() {
             </div>
           )}
 
+          {/* SLOT 1: ID OUTLET */}
           <div className="mb-4">
             <label className="flex items-center gap-2 text-sm font-semibold text-slate-800 mb-2">
-              <ImageIcon className="w-4 h-4 text-slate-600" />
+              <Store className="w-4 h-4 text-slate-600" />
               <span>ID outlet</span>
             </label>
             <input
-              ref={fileInput1Ref}
+              ref={cameraInput1Ref}
               type="file"
               accept="image/*"
               capture="environment"
+              onChange={(e) => handlePhotoUpload(e, 1, 'outlet')}
+              className="hidden"
+            />
+            <input
+              ref={galleryInput1Ref}
+              type="file"
+              accept="image/*"
               onChange={(e) => handlePhotoUpload(e, 1, 'outlet')}
               className="hidden"
             />
@@ -420,6 +480,7 @@ export default function App() {
               <div className="relative rounded-xl overflow-hidden border border-slate-200 bg-slate-50">
                 <img src={photo1} alt="ID Outlet" className="w-full h-40 object-cover" />
                 <button
+                  type="button"
                   onClick={() => setPhoto1(null)}
                   className="absolute bottom-2.5 right-2.5 p-2 bg-white/95 rounded-lg shadow border border-slate-200 text-slate-700 hover:text-red-600"
                 >
@@ -427,27 +488,51 @@ export default function App() {
                 </button>
               </div>
             ) : (
-              <button
-                onClick={() => fileInput1Ref.current?.click()}
-                className="w-full h-36 rounded-xl border-2 border-dashed border-slate-300 bg-slate-50 hover:bg-slate-100 flex flex-col items-center justify-center text-slate-500 gap-1.5"
-              >
-                <Store className="w-7 h-7 text-amber-600" />
-                <span className="text-sm font-medium text-slate-700">Foto Plang / ID Outlet</span>
-                <span className="text-xs text-slate-400">Otomatis membaca kode ID outlet</span>
-              </button>
+              <div className="w-full p-4 rounded-xl border-2 border-dashed border-slate-300 bg-slate-50 flex flex-col items-center justify-center text-center gap-3">
+                <div>
+                  <div className="text-sm font-semibold text-slate-700">Foto Plang / ID Outlet</div>
+                  <div className="text-xs text-slate-400">Otomatis membaca kode ID outlet</div>
+                </div>
+                <div className="grid grid-cols-2 gap-2.5 w-full">
+                  <button
+                    type="button"
+                    onClick={() => cameraInput1Ref.current?.click()}
+                    className="py-2.5 px-3 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold flex items-center justify-center gap-1.5 shadow-sm transition"
+                  >
+                    <Camera className="w-4 h-4" />
+                    <span>Ambil Foto</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => galleryInput1Ref.current?.click()}
+                    className="py-2.5 px-3 rounded-lg bg-white hover:bg-slate-100 border border-slate-300 text-slate-700 text-xs font-semibold flex items-center justify-center gap-1.5 shadow-sm transition"
+                  >
+                    <ImageIcon className="w-4 h-4 text-amber-600" />
+                    <span>Dari Galeri</span>
+                  </button>
+                </div>
+              </div>
             )}
           </div>
 
+          {/* SLOT 2: QRIS */}
           <div className="mb-5">
             <label className="flex items-center gap-2 text-sm font-semibold text-slate-800 mb-2">
               <QrCode className="w-4 h-4 text-slate-600" />
               <span>QRIS</span>
             </label>
             <input
-              ref={fileInput2Ref}
+              ref={cameraInput2Ref}
               type="file"
               accept="image/*"
               capture="environment"
+              onChange={(e) => handlePhotoUpload(e, 2, 'outlet')}
+              className="hidden"
+            />
+            <input
+              ref={galleryInput2Ref}
+              type="file"
+              accept="image/*"
               onChange={(e) => handlePhotoUpload(e, 2, 'outlet')}
               className="hidden"
             />
@@ -455,6 +540,7 @@ export default function App() {
               <div className="relative rounded-xl overflow-hidden border border-slate-200 bg-slate-50">
                 <img src={photo2} alt="QRIS" className="w-full h-44 object-cover" />
                 <button
+                  type="button"
                   onClick={() => setPhoto2(null)}
                   className="absolute bottom-2.5 right-2.5 p-2 bg-white/95 rounded-lg shadow border border-slate-200 text-slate-700 hover:text-red-600"
                 >
@@ -462,13 +548,27 @@ export default function App() {
                 </button>
               </div>
             ) : (
-              <button
-                onClick={() => fileInput2Ref.current?.click()}
-                className="w-full h-36 rounded-xl border-2 border-dashed border-slate-300 bg-slate-50 hover:bg-slate-100 flex flex-col items-center justify-center text-slate-500 gap-1.5"
-              >
-                <QrCode className="w-7 h-7 text-slate-600" />
-                <span className="text-sm font-medium text-slate-700">Foto Barcode / Standee QRIS</span>
-              </button>
+              <div className="w-full p-4 rounded-xl border-2 border-dashed border-slate-300 bg-slate-50 flex flex-col items-center justify-center text-center gap-3">
+                <div className="text-sm font-semibold text-slate-700">Foto Barcode / Standee QRIS</div>
+                <div className="grid grid-cols-2 gap-2.5 w-full">
+                  <button
+                    type="button"
+                    onClick={() => cameraInput2Ref.current?.click()}
+                    className="py-2.5 px-3 rounded-lg bg-slate-800 hover:bg-slate-900 text-white text-xs font-semibold flex items-center justify-center gap-1.5 shadow-sm transition"
+                  >
+                    <Camera className="w-4 h-4" />
+                    <span>Ambil Foto</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => galleryInput2Ref.current?.click()}
+                    className="py-2.5 px-3 rounded-lg bg-white hover:bg-slate-100 border border-slate-300 text-slate-700 text-xs font-semibold flex items-center justify-center gap-1.5 shadow-sm transition"
+                  >
+                    <ImageIcon className="w-4 h-4 text-slate-600" />
+                    <span>Dari Galeri</span>
+                  </button>
+                </div>
+              </div>
             )}
           </div>
 
