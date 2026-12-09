@@ -8,16 +8,20 @@ function preprocessImageForOCR(dataUrl, mode = 'rekening') {
       const ctx = canvas.getContext('2d');
 
       if (mode === 'rekening') {
-        // Ambil area tengah yang lebih aman untuk foto wide/jarak sedang
+        // Ambil area tengah yang aman untuk foto wide/jarak sedang
         const cropX = Math.round(img.width * 0.15);
         const cropY = Math.round(img.height * 0.15);
         const cropW = Math.round(img.width * 0.75);
         const cropH = Math.round(img.height * 0.55);
 
-        // Upscale 1.5x tanpa blur agar font 13 digit lebih tegas
-        const scale = 1.5;
-        canvas.width = Math.round(cropW * scale);
+        // Kunci lebar maksimal 900px agar tidak melewati batas memori canvas di browser HP
+        const targetWidth = Math.min(900, Math.round(cropW * 1.5));
+        const scale = targetWidth / cropW;
+        canvas.width = targetWidth;
         canvas.height = Math.round(cropH * scale);
+
+        // Matikan smoothing agar piksel angka tetap tajam di HP maupun laptop
+        ctx.imageSmoothingEnabled = false;
         ctx.drawImage(img, cropX, cropY, cropW, cropH, 0, 0, canvas.width, canvas.height);
 
         const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
@@ -51,9 +55,12 @@ function preprocessImageForOCR(dataUrl, mode = 'rekening') {
         ctx.putImageData(imageData, 0, 0);
       } else {
         // Mode Outlet (plang/stiker)
-        canvas.width = img.width;
-        canvas.height = img.height;
-        ctx.drawImage(img, 0, 0);
+        const maxOutletWidth = Math.min(1000, img.width);
+        const outletScale = maxOutletWidth / img.width;
+        canvas.width = maxOutletWidth;
+        canvas.height = Math.round(img.height * outletScale);
+        ctx.imageSmoothingEnabled = false;
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
 
         const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
         const data = imageData.data;
