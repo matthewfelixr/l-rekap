@@ -1,6 +1,58 @@
 import { createWorker } from 'tesseract.js';
 
-// Blur Gaussian 3x3 ringan untuk melebur garis piksel LCD monitor tanpa menghilangkan garis tipis angka 4/3
+// 38 Kode Provinsi Resmi Kemendagri / Dukcapil (digunakan sebagai bobot prioritas, bukan pemblokir)
+const KNOWN_PROVINCE_CODES = new Set([
+  11, 12, 13, 14, 15, 16, 17, 18, 19, 21,
+  31, 32, 33, 34, 35, 36,
+  51, 52, 53,
+  61, 62, 63, 64, 65,
+  71, 72, 73, 74, 75, 76,
+  81, 82,
+  91, 92, 93, 94, 95, 96,
+]);
+
+// Pemetaan nama provinsi di header e-KTP ke 2 digit awal NIK
+const PROVINCE_NAME_TO_CODE = [
+  { pattern: /ACEH/i, code: '11' },
+  { pattern: /SUMATERA\s*UTARA|SUMUT/i, code: '12' },
+  { pattern: /SUMATERA\s*BARAT|SUMBAR/i, code: '13' },
+  { pattern: /KEPULAUAN\s*RIAU|KEPRI/i, code: '21' },
+  { pattern: /\bRIAU\b/i, code: '14' },
+  { pattern: /JAMBI/i, code: '15' },
+  { pattern: /SUMATERA\s*SELATAN|SUMSEL/i, code: '16' },
+  { pattern: /BENGKULU/i, code: '17' },
+  { pattern: /LAMPUNG/i, code: '18' },
+  { pattern: /BANGKA\s*BELITUNG|BABEL/i, code: '19' },
+  { pattern: /JAKARTA/i, code: '31' },
+  { pattern: /JAWA\s*BARAT|JABAR/i, code: '32' },
+  { pattern: /JAWA\s*TENGAH|JATENG/i, code: '33' },
+  { pattern: /YOGYAKARTA/i, code: '34' },
+  { pattern: /JAWA\s*TIMUR|JATIM/i, code: '35' },
+  { pattern: /BANTEN/i, code: '36' },
+  { pattern: /\bBALI\b/i, code: '51' },
+  { pattern: /NUSA\s*TENGGARA\s*BARAT|NTB/i, code: '52' },
+  { pattern: /NUSA\s*TENGGARA\s*TIMUR|NTT/i, code: '53' },
+  { pattern: /KALIMANTAN\s*BARAT|KALBAR/i, code: '61' },
+  { pattern: /KALIMANTAN\s*TENGAH|KALTENG/i, code: '62' },
+  { pattern: /KALIMANTAN\s*SELATAN|KALSEL/i, code: '63' },
+  { pattern: /KALIMANTAN\s*TIMUR|KALTIM/i, code: '64' },
+  { pattern: /KALIMANTAN\s*UTARA|KALTARA/i, code: '65' },
+  { pattern: /SULAWESI\s*UTARA|SULUT/i, code: '71' },
+  { pattern: /SULAWESI\s*TENGAH|SULTENG/i, code: '72' },
+  { pattern: /SULAWESI\s*SELATAN|SULSEL/i, code: '73' },
+  { pattern: /SULAWESI\s*TENGGARA|SULTRA/i, code: '74' },
+  { pattern: /GORONTALO/i, code: '75' },
+  { pattern: /SULAWESI\s*BARAT|SULBAR/i, code: '76' },
+  { pattern: /MALUKU\s*UTARA|MALUT/i, code: '82' },
+  { pattern: /\bMALUKU\b/i, code: '81' },
+  { pattern: /PAPUA\s*BARAT\s*DAYA/i, code: '96' },
+  { pattern: /PAPUA\s*BARAT/i, code: '92' },
+  { pattern: /PAPUA\s*SELATAN/i, code: '93' },
+  { pattern: /PAPUA\s*TENGAH/i, code: '94' },
+  { pattern: /PAPUA\s*PEGUNUNGAN/i, code: '95' },
+  { pattern: /\bPAPUA\b/i, code: '91' },
+];
+
 function gaussianSmooth3x3(gray, width, height) {
   const out = new Uint8ClampedArray(gray.length);
   for (let y = 0; y < height; y++) {
@@ -21,14 +73,87 @@ function gaussianSmooth3x3(gray, width, height) {
         gray[yp * width + x] * 2 +
         gray[yp * width + xp] * 1;
 
-      out[y * width + x] = sum >> 4; // dibagi 16
+      out[y * width + x] = sum >> 4;
     }
   }
   return out;
 }
 
-// Local Adaptive Thresholding menggunakan Integral Image
-function applyLocalAdaptiveThreshold(grayArray, width, height, radius = 22, offset = 6) {
+// Normalisasi pencahayaan lokal (Flat-Field) agar bayangan redup & area terang menjadi putih seragam
+function normalizeIlluminationFlatField(grayArray, width, height, radius = 32) {
+  const integral = new Float64Array((width + 1) * (height + 1));
+  for (let y = 0; y < height; y++) {
+    let rowSum = 0;
+    for (let x = 0; x < width; x++) {
+      rowSum += grayArray[y * width + x];
+      integral[(y + 1) * (width + 1) + (x + 1)] =
+        integral[y * (width + 1) + (x + 1)] + rowSum;
+    }
+  }
+
+  const output = new Uint8ClampedArray(width * height);
+  for (let y = 0; y < height; y++) {
+    const y1 = Math.max(0, y - radius);
+    const y2 = Math.min(height - 1, y + radius);
+    for (let x = 0; x < width; x++) {
+      const x1 = Math.max(0, x - radius);
+      const x2 = Math.min(width - 1, x + radius);
+      const count = (x2 - x1 + 1) * (y2 - y1 + 1);
+      const sum =
+        integral[(y2 + 1) * (width + 1) + (x2 + 1)] -
+        integral[y1 * (width + 1) + (x2 + 1)] -
+        integral[(y2 + 1) * (width + 1) + x1] +
+        integral[y1 * (width + 1) + x1];
+
+      const localMean = Math.max(40, sum / count);
+      const normalized = (grayArray[y * width + x] / localMean) * 248;
+      output[y * width + x] = Math.max(0, Math.min(255, Math.round(normalized)));
+    }
+  }
+  return output;
+}
+
+// Binarisasi global otomatis Otsu untuk pita angka NIK yang tajam tanpa garis gelombang
+function applyOtsuThreshold(grayArray) {
+  const hist = new Uint32Array(256);
+  for (let i = 0; i < grayArray.length; i++) {
+    hist[grayArray[i]]++;
+  }
+
+  const total = grayArray.length;
+  let sumAll = 0;
+  for (let t = 0; t < 256; t++) sumAll += t * hist[t];
+
+  let sumB = 0;
+  let wB = 0;
+  let maxVar = 0;
+  let threshold = 160;
+
+  for (let t = 0; t < 256; t++) {
+    wB += hist[t];
+    if (wB === 0) continue;
+    const wF = total - wB;
+    if (wF === 0) break;
+
+    sumB += t * hist[t];
+    const mB = sumB / wB;
+    const mF = (sumAll - sumB) / wF;
+    const betweenVar = wB * wF * (mB - mF) * (mB - mF);
+
+    if (betweenVar > maxVar) {
+      maxVar = betweenVar;
+      threshold = t;
+    }
+  }
+
+  const out = new Uint8ClampedArray(total);
+  for (let i = 0; i < total; i++) {
+    out[i] = grayArray[i] < threshold ? 0 : 255;
+  }
+  return out;
+}
+
+function applyLocalAdaptiveThreshold(grayArray, width, height, radius = 22, offset = 6, invert = true) {
   const integral = new Float64Array((width + 1) * (height + 1));
 
   for (let y = 0; y < height; y++) {
@@ -57,15 +182,18 @@ function applyLocalAdaptiveThreshold(grayArray, width, height, radius = 22, offs
 
       const localMean = sum / count;
       const pixel = grayArray[y * width + x];
-      // Teks putih (> localMean + offset) menjadi hitam (0), latar menjadi putih (255)
-      output[y * width + x] = pixel > localMean + offset ? 0 : 255;
+
+      if (invert) {
+        output[y * width + x] = pixel > localMean + offset ? 0 : 255;
+      } else {
+        output[y * width + x] = pixel < localMean - offset ? 0 : 255;
+      }
     }
   }
 
   return output;
 }
 
-// Normalisasi latar lokal agar foto layar kontras rendah tetap bersih di Pass 2
 function normalizeLocalBackground(grayArray, width, height, radius = 28) {
   const integral = new Float64Array((width + 1) * (height + 1));
   for (let y = 0; y < height; y++) {
@@ -93,12 +221,510 @@ function normalizeLocalBackground(grayArray, width, height, radius = 28) {
 
       const localMean = sum / count;
       const diff = grayArray[y * width + x] - localMean;
-      // Petakan selisih positif (teks terang) menjadi gelap di atas latar putih 255
       const val = 255 - Math.max(0, Math.min(255, Math.round(diff * 4.5)));
       output[y * width + x] = val;
     }
   }
   return output;
+}
+
+function stretchContrast(gray, lowPct = 0.008, highPct = 0.80) {
+  const hist = new Uint32Array(256);
+  for (let i = 0; i < gray.length; i++) {
+    hist[gray[i]]++;
+  }
+
+  const total = gray.length;
+  const lowTarget = Math.floor(total * lowPct);
+  const highTarget = Math.floor(total * highPct);
+
+  let cum = 0;
+  let minVal = 0;
+  for (let i = 0; i < 256; i++) {
+    cum += hist[i];
+    if (cum >= lowTarget) {
+      minVal = i;
+      break;
+    }
+  }
+
+  cum = 0;
+  let maxVal = 255;
+  for (let i = 0; i < 256; i++) {
+    cum += hist[i];
+    if (cum >= highTarget) {
+      maxVal = i;
+      break;
+    }
+  }
+
+  const range = Math.max(1, maxVal - minVal);
+  const out = new Uint8ClampedArray(gray.length);
+  for (let i = 0; i < gray.length; i++) {
+    const scaled = ((gray[i] - minVal) * 255) / range;
+    out[i] = Math.max(0, Math.min(255, Math.round(scaled)));
+  }
+  return out;
+}
+
+// Verifikasi profil piksel font OCR-A per slot digit untuk mencegah tertukarnya angka 1 dengan 3
+function refineNikWithOcrAProfile(nik16, otsuBinary, width, height, expectedDateCode = '') {
+  if (!/^\d{16}$/.test(nik16)) return nik16;
+
+  const rowInk = new Uint32Array(height);
+  for (let y = 0; y < height; y++) {
+    let cnt = 0;
+    for (let x = 0; x < width; x++) {
+      if (otsuBinary[y * width + x] === 0) cnt++;
+    }
+    rowInk[y] = cnt;
+  }
+
+  const minRowInk = Math.max(8, Math.round(width * 0.03));
+  let yTop = -1;
+  let yBottom = -1;
+  for (let y = 0; y < height; y++) {
+    if (rowInk[y] >= minRowInk) {
+      if (yTop === -1) yTop = y;
+      yBottom = y;
+    }
+  }
+
+  const charH = yBottom - yTop + 1;
+  if (yTop === -1 || charH < 14 || charH > height * 0.85) return nik16;
+
+  const colInk = new Uint32Array(width);
+  for (let x = 0; x < width; x++) {
+    let cnt = 0;
+    for (let y = yTop; y <= yBottom; y++) {
+      if (otsuBinary[y * width + x] === 0) cnt++;
+    }
+    colInk[x] = cnt;
+  }
+
+  const runs = [];
+  let runStart = -1;
+  for (let x = 0; x < width; x++) {
+    if (colInk[x] >= 2) {
+      if (runStart === -1) runStart = x;
+    } else if (runStart !== -1) {
+      runs.push([runStart, x - 1]);
+      runStart = -1;
+    }
+  }
+  if (runStart !== -1) runs.push([runStart, width - 1]);
+  if (runs.length === 0) return nik16;
+
+  const clusters = [];
+  let cur = [...runs[0]];
+  for (let i = 1; i < runs.length; i++) {
+    const gap = runs[i][0] - cur[1];
+    if (gap <= charH * 1.15) {
+      cur[1] = runs[i][1];
+    } else {
+      clusters.push(cur);
+      cur = [...runs[i]];
+    }
+  }
+  clusters.push(cur);
+
+  let bestCluster = clusters[0];
+  for (const c of clusters) {
+    if (c[1] - c[0] > bestCluster[1] - bestCluster[0]) {
+      bestCluster = c;
+    }
+  }
+
+  const xLeft = bestCluster[0];
+  const xRight = bestCluster[1];
+  const totalSpan = xRight - xLeft + 1;
+  const charW = totalSpan / 16;
+
+  if (charW < charH * 0.48 || charW > charH * 1.05) return nik16;
+
+  const chars = nik16.split('');
+  for (let k = 0; k < 16; k++) {
+    if (expectedDateCode && k >= 6 && k <= 11 && nik16.slice(6, 12) === expectedDateCode) {
+      continue;
+    }
+
+    if (chars[k] !== '3') continue;
+
+    const sx = Math.round(xLeft + k * charW);
+    const ex = Math.min(width - 1, Math.round(xLeft + (k + 1) * charW));
+    const slotW = ex - sx + 1;
+    if (slotW < 6) continue;
+
+    const cStart = sx + Math.floor(slotW * 0.34);
+    const cEnd = sx + Math.ceil(slotW * 0.66);
+    const rStart = sx + Math.floor(slotW * 0.72);
+    const rEnd = ex;
+
+    let centerBlack = 0;
+    let centerTotal = 0;
+    for (let y = yTop + Math.floor(charH * 0.12); y <= yBottom - Math.floor(charH * 0.12); y++) {
+      for (let x = cStart; x <= cEnd; x++) {
+        centerTotal++;
+        if (otsuBinary[y * width + x] === 0) centerBlack++;
+      }
+    }
+
+    let rightCurveBlack = 0;
+    let rightCurveTotal = 0;
+    for (let y = yTop + Math.floor(charH * 0.18); y <= yBottom - Math.floor(charH * 0.18); y++) {
+      const relY = (y - yTop) / charH;
+      if (relY >= 0.43 && relY <= 0.57) continue;
+      for (let x = rStart; x <= rEnd; x++) {
+        rightCurveTotal++;
+        if (otsuBinary[y * width + x] === 0) rightCurveBlack++;
+      }
+    }
+
+    const centerRatio = centerTotal > 0 ? centerBlack / centerTotal : 0;
+    const rightCurveRatio = rightCurveTotal > 0 ? rightCurveBlack / rightCurveTotal : 1;
+
+    if (centerRatio >= 0.46 && rightCurveRatio <= 0.14) {
+      const candidate = chars.slice(0, k).concat(['1'], chars.slice(k + 1)).join('');
+      if (isValidIndonesianNIKStructure(candidate)) {
+        chars[k] = '1';
+      }
+    }
+  }
+
+  return chars.join('');
+}
+
+function grayToCanvasDataUrl(gray, width, height) {
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d');
+  const imgData = ctx.createImageData(width, height);
+  const data = imgData.data;
+
+  for (let i = 0, p = 0; i < data.length; i += 4, p++) {
+    const v = gray[p];
+    data[i] = v;
+    data[i + 1] = v;
+    data[i + 2] = v;
+    data[i + 3] = 255;
+  }
+  ctx.putImageData(imgData, 0, 0);
+  return canvas.toDataURL('image/png');
+}
+
+function loadImageElement(source) {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    const isBlob = source instanceof Blob;
+    const objectUrl = isBlob ? URL.createObjectURL(source) : source;
+
+    img.onload = () => {
+      if (isBlob) URL.revokeObjectURL(objectUrl);
+      resolve(img);
+    };
+    img.onerror = (err) => {
+      if (isBlob) URL.revokeObjectURL(objectUrl);
+      reject(err);
+    };
+    img.src = objectUrl;
+  });
+}
+
+// Deteksi sudut kemiringan baris teks KTP (-12° s/d +12°)
+function detectKtpSkewAngle(sourceCanvas) {
+  const dw = 360;
+  const dh = Math.max(120, Math.round(sourceCanvas.height * (dw / sourceCanvas.width)));
+
+  const smallCanvas = document.createElement('canvas');
+  smallCanvas.width = dw;
+  smallCanvas.height = dh;
+  const sCtx = smallCanvas.getContext('2d');
+  sCtx.drawImage(sourceCanvas, 0, 0, dw, dh);
+
+  const rgba = sCtx.getImageData(0, 0, dw, dh).data;
+  const gray = new Uint8ClampedArray(dw * dh);
+  for (let i = 0, p = 0; i < rgba.length; i += 4, p++) {
+    gray[p] = Math.max(rgba[i], rgba[i + 1], rgba[i + 2]);
+  }
+
+  const integral = new Float64Array((dw + 1) * (dh + 1));
+  for (let y = 0; y < dh; y++) {
+    let rowSum = 0;
+    for (let x = 0; x < dw; x++) {
+      rowSum += gray[y * dw + x];
+      integral[(y + 1) * (dw + 1) + (x + 1)] = integral[y * (dw + 1) + (x + 1)] + rowSum;
+    }
+  }
+
+  const ink = new Float32Array(dw * dh);
+  const r = 10;
+  for (let y = 0; y < dh; y++) {
+    const y1 = Math.max(0, y - r);
+    const y2 = Math.min(dh - 1, y + r);
+    for (let x = 0; x < dw; x++) {
+      const x1 = Math.max(0, x - r);
+      const x2 = Math.min(dw - 1, x + r);
+      const count = (x2 - x1 + 1) * (y2 - y1 + 1);
+      const sum =
+        integral[(y2 + 1) * (dw + 1) + (x2 + 1)] -
+        integral[y1 * (dw + 1) + (x2 + 1)] -
+        integral[(y2 + 1) * (dw + 1) + x1] +
+        integral[y1 * (dw + 1) + x1];
+      const diff = sum / count - gray[y * dw + x];
+      ink[y * dw + x] = diff > 10 ? diff : 0;
+    }
+  }
+
+  const xStart = Math.round(dw * 0.08);
+  const xEnd = Math.round(dw * 0.70);
+  const yStart = Math.round(dh * 0.12);
+  const yEnd = Math.round(dh * 0.78);
+  const maxBins = dw + dh + 20;
+  const rowTotals = new Float64Array(maxBins);
+
+  function scoreAngle(deg) {
+    const rad = (deg * Math.PI) / 180;
+    const sinA = Math.sin(rad);
+    const cosA = Math.cos(rad);
+    const offset = Math.round(dw * 0.5) + 10;
+    rowTotals.fill(0);
+
+    for (let y = yStart; y < yEnd; y++) {
+      const yCos = y * cosA + offset;
+      for (let x = xStart; x < xEnd; x++) {
+        const w = ink[y * dw + x];
+        if (w > 0) {
+          const bin = Math.round(-x * sinA + yCos);
+          if (bin >= 0 && bin < maxBins) {
+            rowTotals[bin] += w;
+          }
+        }
+      }
+    }
+
+    let energy = 0;
+    for (let i = 0; i < maxBins; i++) {
+      const v = rowTotals[i];
+      energy += v * v;
+    }
+    return energy;
+  }
+
+  let bestDeg = 0;
+  let bestScore = -1;
+
+  for (let deg = -12; deg <= 12; deg += 0.5) {
+    const sc = scoreAngle(deg);
+    if (sc > bestScore) {
+      bestScore = sc;
+      bestDeg = deg;
+    }
+  }
+
+  for (let deg = bestDeg - 0.6; deg <= bestDeg + 0.6; deg += 0.15) {
+    const sc = scoreAngle(deg);
+    if (sc > bestScore) {
+      bestScore = sc;
+      bestDeg = deg;
+    }
+  }
+
+  return Math.abs(bestDeg) < 0.4 ? 0 : bestDeg;
+}
+
+// Deteksi batas tepi fisik kartu e-KTP
+function detectKtpCardBounds(canvas) {
+  const dw = 240;
+  const dh = Math.max(120, Math.round(canvas.height * (dw / canvas.width)));
+
+  const sCanvas = document.createElement('canvas');
+  sCanvas.width = dw;
+  sCanvas.height = dh;
+  const ctx = sCanvas.getContext('2d');
+  ctx.drawImage(canvas, 0, 0, dw, dh);
+
+  const rgba = ctx.getImageData(0, 0, dw, dh).data;
+  const rowBlue = new Uint32Array(dh);
+  const colBlue = new Uint32Array(dw);
+
+  for (let y = 0; y < dh; y++) {
+    for (let x = 0; x < dw; x++) {
+      const idx = (y * dw + x) * 4;
+      const r = rgba[idx];
+      const g = rgba[idx + 1];
+      const b = rgba[idx + 2];
+      if (b - r >= 8 && g >= r && b >= 85) {
+        rowBlue[y]++;
+        colBlue[x]++;
+      }
+    }
+  }
+
+  let top = -1;
+  let bottom = -1;
+  const minRow = Math.round(dw * 0.25);
+  for (let y = 0; y < dh; y++) {
+    if (rowBlue[y] >= minRow) {
+      if (top === -1) top = y;
+      bottom = y;
+    }
+  }
+
+  let left = -1;
+  let right = -1;
+  const minCol = Math.round(dh * 0.25);
+  for (let x = 0; x < dw; x++) {
+    if (colBlue[x] >= minCol) {
+      if (left === -1) left = x;
+      right = x;
+    }
+  }
+
+  if (top === -1 || left === -1) {
+    return { x: 0, y: 0, w: canvas.width, h: canvas.height };
+  }
+
+  const cardW = right - left + 1;
+  const cardH = bottom - top + 1;
+
+  if (cardW < dw * 0.45 || cardH < dh * 0.45) {
+    return { x: 0, y: 0, w: canvas.width, h: canvas.height };
+  }
+
+  const padX = Math.round(dw * 0.01);
+  const padY = Math.round(dh * 0.01);
+  const x0 = Math.max(0, left - padX);
+  const y0 = Math.max(0, top - padY);
+  const x1 = Math.min(dw - 1, right + padX);
+  const y1 = Math.min(dh - 1, bottom + padY);
+
+  const sx = canvas.width / dw;
+  const sy = canvas.height / dh;
+
+  return {
+    x: Math.round(x0 * sx),
+    y: Math.round(y0 * sy),
+    w: Math.round((x1 - x0 + 1) * sx),
+    h: Math.round((y1 - y0 + 1) * sy),
+  };
+}
+
+// Bangun variasi gambar terpisah per zona kartu e-KTP
+async function buildKtpPasses(source) {
+  const img = await loadImageElement(source);
+
+  const baseW = Math.min(1500, Math.max(1200, img.width));
+  const baseH = Math.round(img.height * (baseW / img.width));
+
+  const baseCanvas = document.createElement('canvas');
+  baseCanvas.width = baseW;
+  baseCanvas.height = baseH;
+  const baseCtx = baseCanvas.getContext('2d');
+  baseCtx.imageSmoothingEnabled = true;
+  baseCtx.imageSmoothingQuality = 'high';
+  baseCtx.drawImage(img, 0, 0, baseW, baseH);
+
+  // 1. Luruskan kemiringan kartu (Auto-Deskew)
+  const skewDeg = detectKtpSkewAngle(baseCanvas);
+  let alignedCanvas = baseCanvas;
+
+  if (skewDeg !== 0) {
+    alignedCanvas = document.createElement('canvas');
+    alignedCanvas.width = baseW;
+    alignedCanvas.height = baseH;
+    const aCtx = alignedCanvas.getContext('2d');
+    aCtx.fillStyle = '#ffffff';
+    aCtx.fillRect(0, 0, baseW, baseH);
+    aCtx.imageSmoothingEnabled = true;
+    aCtx.imageSmoothingQuality = 'high';
+    aCtx.translate(baseW / 2, baseH / 2);
+    aCtx.rotate((-skewDeg * Math.PI) / 180);
+    aCtx.drawImage(baseCanvas, -baseW / 2, -baseH / 2, baseW, baseH);
+  }
+
+  // 2. Kunci batas fisik kartu e-KTP
+  const card = detectKtpCardBounds(alignedCanvas);
+
+  function extractMaxRgbFromCard(relX, relY, relW, relH, targetWidth, rotate90 = false, leftPadPx = 0) {
+    const sx = Math.max(0, Math.round(card.x + card.w * relX));
+    const sy = Math.max(0, Math.round(card.y + card.h * relY));
+    const sw = Math.min(alignedCanvas.width - sx, Math.round(card.w * relW));
+    const sh = Math.min(alignedCanvas.height - sy, Math.round(card.h * relH));
+
+    const scale = targetWidth / (rotate90 ? sh : sw);
+    const contentW = rotate90 ? Math.round(sh * scale) : targetWidth;
+    const dstW = contentW + leftPadPx;
+    const dstH = rotate90 ? targetWidth : Math.round(sh * scale);
+
+    const canvas = document.createElement('canvas');
+    canvas.width = dstW;
+    canvas.height = dstH;
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, dstW, dstH);
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+
+    if (rotate90) {
+      ctx.translate(dstW / 2, dstH / 2);
+      ctx.rotate(Math.PI / 2);
+      ctx.drawImage(alignedCanvas, sx, sy, sw, sh, -dstH / 2, -contentW / 2, dstH, contentW);
+    } else {
+      ctx.drawImage(alignedCanvas, sx, sy, sw, sh, leftPadPx, 0, contentW, dstH);
+    }
+
+    const rgba = ctx.getImageData(0, 0, dstW, dstH).data;
+    const cleanGray = new Uint8ClampedArray(dstW * dstH);
+    for (let i = 0, p = 0; i < rgba.length; i += 4, p++) {
+      cleanGray[p] = Math.max(rgba[i], rgba[i + 1], rgba[i + 2]);
+    }
+    return { cleanGray, width: dstW, height: dstH };
+  }
+
+  // Pass 1: Value-Column Crop (x: 23.5%..72.5%, y: 23%..92%) + bantalan kiri 24px
+  const valCol = extractMaxRgbFromCard(0.235, 0.23, 0.49, 0.69, 1100, false, 24);
+  const valFlat = normalizeIlluminationFlatField(valCol.cleanGray, valCol.width, valCol.height, 30);
+  const valStretched = stretchContrast(valFlat, 0.008, 0.78);
+  const valueColumnUrl = grayToCanvasDataUrl(valStretched, valCol.width, valCol.height);
+
+  // Pass 2, 3, 4: Pita 16 Digit NIK (x: 19%..76%, y: 12%..29%) dalam 3 mode kontras
+  const nikStrip = extractMaxRgbFromCard(0.19, 0.12, 0.57, 0.17, 1200, false, 16);
+  const nikFlat = normalizeIlluminationFlatField(nikStrip.cleanGray, nikStrip.width, nikStrip.height, 28);
+  const nikCleanStretched = stretchContrast(nikFlat, 0.008, 0.78);
+  const nikOtsuBinary = applyOtsuThreshold(nikCleanStretched);
+  const nikSmoothed = gaussianSmooth3x3(nikStrip.cleanGray, nikStrip.width, nikStrip.height);
+  const nikAdaptiveBinary = applyLocalAdaptiveThreshold(nikSmoothed, nikStrip.width, nikStrip.height, 30, 8, false);
+
+  const nikCleanUrl = grayToCanvasDataUrl(nikCleanStretched, nikStrip.width, nikStrip.height);
+  const nikOtsuUrl = grayToCanvasDataUrl(nikOtsuBinary, nikStrip.width, nikStrip.height);
+  const nikAdaptiveUrl = grayToCanvasDataUrl(nikAdaptiveBinary, nikStrip.width, nikStrip.height);
+
+  // Pass 5: Blok Teks Kiri Lengkap (x: 1.5%..73%, y: 2%..95%) untuk header provinsi & label eksplisit
+  const leftBlock = extractMaxRgbFromCard(0.015, 0.02, 0.715, 0.93, 1300, false, 12);
+  const leftFlat = normalizeIlluminationFlatField(leftBlock.cleanGray, leftBlock.width, leftBlock.height, 34);
+  const leftStretched = stretchContrast(leftFlat, 0.008, 0.78);
+  const leftBlockUrl = grayToCanvasDataUrl(leftStretched, leftBlock.width, leftBlock.height);
+
+  // Pass 6: Rotasi 90 derajat (jika foto KTP diambil vertikal/portrait)
+  const rot = extractMaxRgbFromCard(0, 0, 1, 1, 1250, true, 0);
+  const rotFlat = normalizeIlluminationFlatField(rot.cleanGray, rot.width, rot.height, 34);
+  const rotStretched = stretchContrast(rotFlat, 0.01, 0.80);
+  const rotatedUrl = grayToCanvasDataUrl(rotStretched, rot.width, rot.height);
+
+  return {
+    valueColumnUrl,
+    nikCleanUrl,
+    nikOtsuUrl,
+    nikAdaptiveUrl,
+    leftBlockUrl,
+    rotatedUrl,
+    nikOtsuData: {
+      binary: nikOtsuBinary,
+      width: nikStrip.width,
+      height: nikStrip.height,
+    },
+  };
 }
 
 function prepareImagesForOCR(dataUrl, mode = 'rekening') {
@@ -119,7 +745,6 @@ function prepareImagesForOCR(dataUrl, mode = 'rekening') {
         return;
       }
 
-      // Ambil dari tepi paling atas (y=0) hingga 70% tinggi agar posisi mepet atas tidak terpotong
       const cropW = img.width;
       const cropH = Math.round(img.height * 0.70);
 
@@ -140,22 +765,19 @@ function prepareImagesForOCR(dataUrl, mode = 'rekening') {
       const data = imgData.data;
       const redWeighted = new Uint8ClampedArray(w * h);
 
-      // Channel merah dominan (0.55*R + 0.30*G + 0.15*B) memisahkan teks putih dari layar biru/cyan
       for (let i = 0, p = 0; i < data.length; i += 4, p++) {
         redWeighted[p] = Math.round(0.55 * data[i] + 0.30 * data[i + 1] + 0.15 * data[i + 2]);
       }
 
-      // Haluskan grid LCD monitor dengan Gaussian 3x3
       const smoothed = gaussianSmooth3x3(redWeighted, w, h);
 
-      // PASS 1: Local Adaptive Binary (radius=22, offset=6)
       const binCanvas = document.createElement('canvas');
       binCanvas.width = w;
       binCanvas.height = h;
       const bCtx = binCanvas.getContext('2d');
       const bImgData = bCtx.createImageData(w, h);
       const bData = bImgData.data;
-      const binary = applyLocalAdaptiveThreshold(smoothed, w, h, 22, 6);
+      const binary = applyLocalAdaptiveThreshold(smoothed, w, h, 22, 6, true);
 
       for (let i = 0, p = 0; i < bData.length; i += 4, p++) {
         const val = binary[p];
@@ -166,7 +788,6 @@ function prepareImagesForOCR(dataUrl, mode = 'rekening') {
       }
       bCtx.putImageData(bImgData, 0, 0);
 
-      // PASS 2: Local-Normalized Grayscale (cadangan jika Pass 1 belum mendapat 13 digit)
       const normCanvas = document.createElement('canvas');
       normCanvas.width = w;
       normCanvas.height = h;
@@ -205,21 +826,680 @@ function normalizeTokenLookalikes(token) {
     .replace(/[B]/g, '8');
 }
 
+export function isValidIndonesianNIKStructure(nik16) {
+  if (!/^\d{16}$/.test(nik16)) return false;
+
+  const prov = parseInt(nik16.slice(0, 2), 10);
+  const kab = parseInt(nik16.slice(2, 4), 10);
+  const kec = parseInt(nik16.slice(4, 6), 10);
+  let day = parseInt(nik16.slice(6, 8), 10);
+  const month = parseInt(nik16.slice(8, 10), 10);
+  const seq = parseInt(nik16.slice(12, 16), 10);
+
+  if (day > 40) day -= 40;
+
+  if (prov < 11 || prov > 99) return false;
+  if (kab < 1 || kec < 1 || seq < 1) return false;
+  if (month < 1 || month > 12 || day < 1 || day > 31) return false;
+
+  const maxDaysByMonth = [0, 31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+  if (day > maxDaysByMonth[month]) return false;
+
+  return true;
+}
+
+export function isKnownIndonesianProvince(nik16) {
+  if (!/^\d{16}$/.test(nik16)) return false;
+  return KNOWN_PROVINCE_CODES.has(parseInt(nik16.slice(0, 2), 10));
+}
+
+function applyHeaderGuidedProvinceRepair(nik16, headerProvCode = '') {
+  if (!/^\d{16}$/.test(nik16) || !/^\d{2}$/.test(headerProvCode)) return nik16;
+  const currentProv = nik16.slice(0, 2);
+  if (currentProv === headerProvCode) return nik16;
+
+  const diffCount =
+    (currentProv[0] !== headerProvCode[0] ? 1 : 0) +
+    (currentProv[1] !== headerProvCode[1] ? 1 : 0);
+
+  if (diffCount === 1) {
+    const repaired = headerProvCode + nik16.slice(2);
+    if (isValidIndonesianNIKStructure(repaired)) {
+      return repaired;
+    }
+  }
+
+  return nik16;
+}
+
+function extractProvinceCodeFromHeader(rawText) {
+  for (const entry of PROVINCE_NAME_TO_CODE) {
+    if (entry.pattern.test(rawText)) {
+      return entry.code;
+    }
+  }
+  return '';
+}
+
+function buildExpectedNikDateCode(birthDate, gender) {
+  if (!birthDate) return '';
+  const parts = birthDate.split('-');
+  if (parts.length !== 3) return '';
+  const yy = parts[0].slice(2, 4);
+  const mm = parts[1];
+  let ddNum = parseInt(parts[2], 10);
+  if (isNaN(ddNum) || ddNum < 1 || ddNum > 31) return '';
+  if (gender === 'Perempuan') ddNum += 40;
+  return `${String(ddNum).padStart(2, '0')}${mm}${yy}`;
+}
+
+function scoreNikCandidate(nik16, headerProvCode, expectedDateCode, isExplicitLine, isZoomedStrip = false) {
+  if (!/^\d{16}$/.test(nik16)) return -999;
+  let score = 0;
+  if (isValidIndonesianNIKStructure(nik16)) score += 100;
+  if (isKnownIndonesianProvince(nik16)) score += 45;
+  if (isExplicitLine) score += 20;
+  if (isZoomedStrip) score += 35;
+  if (headerProvCode && nik16.slice(0, 2) === headerProvCode) score += 70;
+  if (expectedDateCode && nik16.slice(6, 12) === expectedDateCode) score += 65;
+  return score;
+}
+
+function extractBestNikFromDigitStream(
+  digitStream,
+  headerProvCode = '',
+  expectedDateCode = '',
+  isExplicitLine = false,
+  isZoomedStrip = false
+) {
+  if (!digitStream || digitStream.length < 16) return { valid: '', fallback: '', score: -999 };
+  let bestValid = '';
+  let bestScore = -999;
+  let fallback = '';
+
+  for (let i = 0; i <= digitStream.length - 16; i++) {
+    const rawSub = digitStream.slice(i, i + 16);
+    const candidate = applyHeaderGuidedProvinceRepair(rawSub, headerProvCode);
+    const sc = scoreNikCandidate(candidate, headerProvCode, expectedDateCode, isExplicitLine, isZoomedStrip);
+
+    if (isValidIndonesianNIKStructure(candidate) && sc > bestScore) {
+      bestScore = sc;
+      bestValid = candidate;
+    }
+    if (!fallback) fallback = candidate;
+  }
+
+  return { valid: bestValid, fallback, score: bestScore };
+}
+
+function cleanKtpPunctuation(str) {
+  return (str || '')
+    .replace(/^['"‘’“”:;=\-.,|!l1\s]+/, '')
+    .replace(/['"‘’“”|!;:,.\-_~*+=<>[\]{}]+$/, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function cleanAlphaField(str) {
+  let cleaned = cleanKtpPunctuation(str)
+    .replace(/['"‘’“”|\\/=_~*+<>[\]{}:;]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  // Buang awalan 1 huruf artefak + spasi (misal "t AHMAD MUKHLIS" atau "R SURIYATI")
+  cleaned = cleaned.replace(/^[A-Za-z]\s+(?=[A-Za-z]{3,})/, '');
+
+  const words = cleaned
+    .split(/\s+/)
+    .map((word) => {
+      const letterCount = (word.match(/[A-Za-z]/g) || []).length;
+      if (letterCount >= 2) {
+        return word
+          .replace(/0/g, 'O')
+          .replace(/1/g, 'I')
+          .replace(/4/g, 'A')
+          .replace(/5/g, 'S')
+          .replace(/8/g, 'B')
+          .replace(/[^A-Za-z.-]/g, '');
+      }
+      return word.replace(/[^A-Za-z.-]/g, '');
+    })
+    .filter((word) => {
+      if (!word) return false;
+      if (/([A-Z])\1\1/i.test(word)) return false;
+      return true;
+    });
+
+  return words
+    .join(' ')
+    .replace(/^[.-]+|[.-]+$/g, '')
+    .trim()
+    .toUpperCase();
+}
+
+function containsKtpLabelWord(str) {
+  const upper = (str || '').toUpperCase();
+  return /\b(?:NIK|NAMA|NARNA|SAMA|TEMPAT|TORMPAT|TAMPAT|LAHIR|LAHLR|TANGGAL|TGL|JENIS|KELAMIN|GOL|DARAH|ALAMAT|ALARNAT|AIAMAT|DESA|KECAMATAN|AGAMA|STATUS|PERKAWINAN|PEKERJAAN|KEWARGANEGARAAN|BERLAKU|SEUMUR|HIDUP|PROVINSI|KABUPATEN|KOTA|WNI)\b/.test(
+    upper
+  );
+}
+
+function containsPlaceOrCityWord(str) {
+  const upper = (str || '').toUpperCase();
+  return /\b(?:BALIKPAPAN|BATAM|KOTABATAM|SERASAN|JAKARTA|BANDUNG|SURABAYA|MEDAN|MAKASSAR|SEMARANG|PALEMBANG|PEKANBARU|DENPASAR|YOGYAKARTA|SOLO|SURAKARTA|MALANG|BOGOR|DEPOK|TANGERANG|BEKASI|PONTIANAK|SAMARINDA|BANJARMASIN|MANADO|PALU|KENDARI|AMBON|JAYAPURA|KUPANG|MATARAM)\b/.test(
+    upper
+  );
+}
+
+function containsNonNameWord(str) {
+  if (containsKtpLabelWord(str)) return true;
+  if (containsPlaceOrCityWord(str)) return true;
+  const upper = (str || '').toUpperCase();
+  return /\b(?:PERUM|PERUMAHAN|BLOK|JL|JLN|JALAN|GG|GANG|KOMP|KOMPLEK|DUSUN|DSN|KP|KAMPUNG|LINGKUNGAN|BANJAR|JORONG|GAMPONG|RT|RW|KEL|KEC|KAB|NO|NOMOR|LAKI|PEREMPUAN|MALE|FEMALE|ISLAM|KRISTEN|CHRISTIAN|KATOLIK|CATHOLIC|HINDU|BUDDHA|KONGHUCU|KAWIN|BELUM|CERAI|PELAJAR|MAHASISWA|KARYAWAN|WIRASWASTA|PEDAGANG|PETANI|BURUH|NELAYAN|MENGURUS|RUMAH|TANGGA|SWASTA|NEGERI|HONORER|PENSIUNAN|TNI|POLRI)\b/.test(
+    upper
+  );
+}
+
+function scoreNameCandidate(name, authorityBonus = 0) {
+  if (!name || name.length < 2 || name.length > 45) return -999;
+  if (containsNonNameWord(name)) return -999;
+
+  const words = name.split(/\s+/);
+  if (words.length > 5) return -999;
+  const singleLetters = words.filter((w) => w.length === 1).length;
+  if (singleLetters >= 2) return -999;
+
+  let score = authorityBonus;
+  score += Math.min(name.length, 24);
+  if (/[^A-Z\s.-]/.test(name)) score -= 30;
+  if (name.includes('-')) score -= 10;
+  return score;
+}
+
+function parseDateParts(dStr, mStr, yStr) {
+  const dd = normalizeTokenLookalikes(dStr).replace(/\D/g, '').padStart(2, '0');
+  const mm = normalizeTokenLookalikes(mStr).replace(/\D/g, '').padStart(2, '0');
+  const yyyy = normalizeTokenLookalikes(yStr).replace(/\D/g, '');
+  const dayNum = parseInt(dd, 10);
+  const monthNum = parseInt(mm, 10);
+
+  if (dayNum >= 1 && dayNum <= 31 && monthNum >= 1 && monthNum <= 12 && yyyy.length === 4) {
+    return `${yyyy}-${mm}-${dd}`;
+  }
+  return '';
+}
+
+function extractKtpBirthInfo(lines) {
+  let ttlLineIdx = -1;
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const m = line.match(
+      /(?:T[eo]mp[ao]t\s*[/\\|1lI]?\s*(?:T[gq9][l1iI]|T[ao]ngg[ao][l1])\s*L[ao]h[i1l]r|T[eo]mp[ao]t\s+L[ao]h[i1l]r|T[gq9][l1iI]\s*L[ao]h[i1l]r)\s*[:;=\-.]?\s*(.+)$/i
+    );
+    if (!m) continue;
+
+    ttlLineIdx = i;
+    const val = m[1].trim();
+    const dateMatch = val.match(
+      /[,;./]?\s*([0-3OolI]\d)\s*[-/. ]\s*([01OolI]\d)\s*[-/. ]\s*((?:19|20)[0-9OolI]{2})/
+    );
+
+    if (dateMatch) {
+      const rawPlace = val.slice(0, dateMatch.index);
+      const birthPlace = cleanAlphaField(rawPlace);
+      const birthDate = parseDateParts(dateMatch[1], dateMatch[2], dateMatch[3]);
+      if (birthPlace && !containsKtpLabelWord(birthPlace)) {
+        return { birthPlace, birthDate, ttlLineIdx };
+      }
+    }
+
+    const partialDateMatch = val.match(/[,;./]?\s*\d{2}\s*[-/.]\s*\d{2}/);
+    const rawPlace = partialDateMatch ? val.slice(0, partialDateMatch.index) : val;
+    const birthPlace = cleanAlphaField(rawPlace);
+    if (birthPlace && !containsKtpLabelWord(birthPlace)) {
+      return { birthPlace, birthDate: '', ttlLineIdx };
+    }
+  }
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const pattern = line.match(
+      /([A-Za-z][A-Za-z\s.'-]{2,25})[,;./]\s*([0-3OolI]\d)\s*[-/. ]\s*([01OolI]\d)\s*[-/. ]\s*((?:19|20)[0-9OolI]{2})/
+    );
+    if (!pattern) continue;
+
+    const placePart = pattern[1].replace(/^.*(?:LAHIR|LAHLR|TGL|TANGGAL|TEMPAT|TORMPAT)\s*[:;=\-.]?\s*/i, '');
+    const birthPlace = cleanAlphaField(placePart);
+    const birthDate = parseDateParts(pattern[2], pattern[3], pattern[4]);
+
+    if (birthPlace.length >= 3 && !containsKtpLabelWord(birthPlace)) {
+      return { birthPlace, birthDate, ttlLineIdx: i };
+    }
+  }
+
+  return { birthPlace: '', birthDate: '', ttlLineIdx };
+}
+
+function extractKtpName(lines, nikLineIdx, ttlLineIdx, isValueColumnCrop = false) {
+  let bestName = '';
+  let bestScore = -999;
+
+  // Cari baris yang mengandung tanggal lahir DD-MM-YYYY atau koma + tanggal sebagai anchor paling andal
+  const dateLineIdx = lines.findIndex((l) =>
+    /(?:\d{2}\s*[-/.]\s*\d{2}\s*[-/.]\s*(?:19|20)\d{2}|[A-Za-z]{3,}\s*,\s*\d{1,2}\s*[-/.])/.test(l)
+  );
+
+  // 1. Baris tepat sebelum baris tanggal lahir (misal "t AHMAD MUKHLIS" di atas "| BALIKPAPAN, 11-09-1977")
+  if (dateLineIdx > 0) {
+    const beforeDateLine = lines[dateLineIdx - 1].trim();
+    const candidate = cleanAlphaField(beforeDateLine);
+    const sc = scoreNameCandidate(candidate, 190);
+    if (sc > bestScore) {
+      bestScore = sc;
+      bestName = candidate;
+    }
+  }
+
+  // 2. Baris yang diawali kutip/titik dua/pipe sebelum baris tanggal lahir (misal "' SURIYATI")
+  for (let i = 0; i < lines.length; i++) {
+    const rawLine = lines[i].trim();
+    if (!/^['"‘’“”:|]/.test(rawLine)) continue;
+    if (dateLineIdx > 0 && i >= dateLineIdx) continue;
+    const candidate = cleanAlphaField(rawLine);
+    const sc = scoreNameCandidate(candidate, 155);
+    if (sc > bestScore) {
+      bestScore = sc;
+      bestName = candidate;
+    }
+  }
+
+  if (bestName) {
+    return { name: bestName, score: bestScore };
+  }
+
+  if (isValueColumnCrop) {
+    if (ttlLineIdx > 0) {
+      const candidate = cleanAlphaField(lines[ttlLineIdx - 1]);
+      const sc = scoreNameCandidate(candidate, 120);
+      if (sc > bestScore) {
+        bestScore = sc;
+        bestName = candidate;
+      }
+    }
+    if (!bestName) {
+      for (let i = 0; i < Math.min(2, lines.length); i++) {
+        if (/\d{2}[-/.]\d{2}[-/.]\d{4}/.test(lines[i])) break;
+        const candidate = cleanAlphaField(lines[i]);
+        const sc = scoreNameCandidate(candidate, 100);
+        if (sc > bestScore) {
+          bestScore = sc;
+          bestName = candidate;
+        }
+      }
+    }
+    return { name: bestName, score: bestScore };
+  }
+
+  // 3. Baris berlabel "Nama" di baris yang sama
+  for (const line of lines) {
+    const m = line.match(
+      /(?:^|[^A-Za-z])(?:N[aA][rnm]{1,2}[aA]|H[aA][rnm][aA]|N[aA]m[oae])(?:\s+Lengkap)?\s*([:;=\-.]?)\s*(.+)$/i
+    );
+    if (!m) continue;
+    const hasCleanSeparator = Boolean(m[1]);
+    let rawVal = m[2].trim();
+
+    if (!hasCleanSeparator && /^[RBIl1|;]\s*[A-Z]{3,}/i.test(rawVal)) {
+      rawVal = rawVal.replace(/^[RBIl1|;]\s*/i, '');
+    }
+
+    const candidate = cleanAlphaField(rawVal);
+    const sc = scoreNameCandidate(candidate, hasCleanSeparator ? 105 : 85);
+    if (sc > bestScore) {
+      bestScore = sc;
+      bestName = candidate;
+    }
+  }
+
+  // 4. Posisi relatif di sekitar TTL atau setelah NIK
+  const candidateIndices = [];
+  if (ttlLineIdx > 0) candidateIndices.push(ttlLineIdx - 1);
+  if (nikLineIdx >= 0 && nikLineIdx + 1 < lines.length && nikLineIdx + 1 !== ttlLineIdx) {
+    candidateIndices.push(nikLineIdx + 1);
+  }
+
+  for (const idx of candidateIndices) {
+    const rawLine = lines[idx].trim();
+    if (!rawLine) continue;
+
+    const colonSplit = rawLine.split(/[:;=]/);
+    const valuePart = colonSplit.length >= 2 ? colonSplit.slice(1).join(' ') : rawLine;
+    const candidate = cleanAlphaField(valuePart);
+    const sc = scoreNameCandidate(candidate, 45);
+    if (sc > bestScore) {
+      bestScore = sc;
+      bestName = candidate;
+    }
+  }
+
+  return { name: bestName, score: bestScore };
+}
+
+function extractKtpGender(lines) {
+  for (const line of lines) {
+    if (/PEREMPUAN|WANITA|\bFEMALE\b/i.test(line)) return 'Perempuan';
+    if (/LAKI|\bMALE\b/i.test(line)) return 'Laki-laki';
+  }
+  return '';
+}
+
+function extractKtpAddress(lines, isValueColumnCrop = false) {
+  let alamatIdx = -1;
+  let firstStreet = '';
+
+  for (let i = 0; i < lines.length; i++) {
+    const m = lines[i].match(/(?:^|[^A-Za-z])(?:A[l1I][ao][mn][ao]t|AIamat)\s*[:;=\-.]?\s*(.*)$/i);
+    if (m) {
+      alamatIdx = i;
+      firstStreet = cleanKtpPunctuation(m[1])
+        .replace(/[|\\/=_~*+<>[\]{}]/g, '')
+        .toUpperCase();
+      break;
+    }
+  }
+
+  if (alamatIdx === -1 && isValueColumnCrop) {
+    for (let i = 0; i < lines.length; i++) {
+      if (/PEREMPUAN|WANITA|\bFEMALE\b|LAKI|\bMALE\b/i.test(lines[i]) && i + 1 < lines.length) {
+        alamatIdx = i + 1;
+        firstStreet = cleanKtpPunctuation(lines[alamatIdx])
+          .replace(/[|\\/=_~*+<>[\]{}]/g, '')
+          .toUpperCase();
+        break;
+      }
+    }
+  }
+
+  const streetParts = firstStreet ? [firstStreet] : [];
+  const subParts = [];
+
+  const startIdx = alamatIdx !== -1 ? alamatIdx + 1 : 0;
+  const endIdx = alamatIdx !== -1 ? Math.min(lines.length - 1, alamatIdx + 5) : lines.length - 1;
+
+  for (let j = startIdx; j <= endIdx; j++) {
+    const line = lines[j].trim();
+    if (!line) continue;
+
+    if (
+      alamatIdx !== -1 &&
+      /(?:^|[^A-Za-z])(?:Agama|Status|Perkawinan|Pekerjaan|Kewarganegaraan|Berlaku|ISLAM|KRISTEN|CHRISTIAN|KATOLIK|HINDU|BUDDHA|KONGHUCU|KAWIN|BELUM|CERAI)\b/i.test(
+        line
+      )
+    ) {
+      break;
+    }
+
+    const rtMatch = line.match(/(?:^|[^A-Za-z])(?:RT\s*[/\\|1lI]?\s*RW|RTIRW)\s*[:;=\-.]?\s*(.+)$/i);
+    if (rtMatch) {
+      const rawRt = normalizeTokenLookalikes(rtMatch[1]);
+      const pair = rawRt.match(/(\d{1,3})\s*[/\\|1lI-]?\s*(\d{1,3})/);
+      if (pair) {
+        subParts.push(`RT/RW ${pair[1].padStart(3, '0')}/${pair[2].padStart(3, '0')}`);
+      } else {
+        const cleanedRt = cleanKtpPunctuation(rtMatch[1]).toUpperCase();
+        if (cleanedRt) subParts.push(`RT/RW ${cleanedRt}`);
+      }
+      continue;
+    }
+
+    if (isValueColumnCrop) {
+      const bareRt = normalizeTokenLookalikes(line).match(/^[:;=\-.|\s]*(\d{2,3})\s*[/\\|1lI-]\s*(\d{2,3})$/);
+      if (bareRt) {
+        subParts.push(`RT/RW ${bareRt[1].padStart(3, '0')}/${bareRt[2].padStart(3, '0')}`);
+        continue;
+      }
+    }
+
+    const kelMatch = line.match(
+      /(?:^|[^A-Za-z])(?:Ke[l1I]\s*[/\\|1lI]?\s*Desa|Kelurahan|Desa)\s*[:;=\-.]?\s*(.+)$/i
+    );
+    if (kelMatch) {
+      const kelVal = cleanAlphaField(kelMatch[1]);
+      if (kelVal && !containsKtpLabelWord(kelVal)) subParts.push(`KEL. ${kelVal}`);
+      continue;
+    }
+
+    const kecMatch = line.match(/(?:^|[^A-Za-z])(?:Kecamatan|Kec\.?)\s*[:;=\-.]?\s*(.+)$/i);
+    if (kecMatch) {
+      const kecVal = cleanAlphaField(kecMatch[1]);
+      if (kecVal && !containsKtpLabelWord(kecVal)) subParts.push(`KEC. ${kecVal}`);
+      continue;
+    }
+
+    if (isValueColumnCrop && subParts.length >= 1 && !containsKtpLabelWord(line)) {
+      const bareArea = cleanAlphaField(line);
+      if (bareArea.length >= 3) {
+        if (subParts.length === 1) {
+          subParts.push(`KEL. ${bareArea}`);
+          continue;
+        }
+        if (subParts.length === 2) {
+          subParts.push(`KEC. ${bareArea}`);
+          continue;
+        }
+      }
+    }
+
+    if (alamatIdx !== -1 && j === alamatIdx + 1 && subParts.length === 0 && !containsKtpLabelWord(line)) {
+      const cont = cleanKtpPunctuation(line)
+        .replace(/[|\\/=_~*+<>[\]{}]/g, '')
+        .toUpperCase();
+      if (cont.length >= 3) {
+        streetParts.push(cont);
+      }
+    }
+  }
+
+  const fullStreet = streetParts.join(' ').replace(/\s+/g, ' ').trim();
+  return [fullStreet, ...subParts].filter(Boolean).join(', ');
+}
+
+function extractKtpOccupation(lines) {
+  let statusIdx = -1;
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (/Status\s*Perkawinan|Perkawinan|\b(?:KAWIN|BELUM\s*KAWIN|CERAI)\b/i.test(line)) {
+      statusIdx = i;
+    }
+
+    const m = line.match(/(?:^|[^A-Za-z])P[eo]k[eo]rj[ao]{1,2}n\s*[:;=\-.]?\s*(.+)$/i);
+    if (!m) continue;
+
+    const val = cleanAlphaField(m[1]);
+    if (val.length >= 3 && !containsKtpLabelWord(val)) {
+      return val;
+    }
+  }
+
+  if (statusIdx >= 0 && statusIdx + 1 < lines.length) {
+    const nextLine = lines[statusIdx + 1].trim();
+    if (nextLine && !/Kewarganegaraan|WNI|WNA|Berlaku/i.test(nextLine)) {
+      const colonSplit = nextLine.split(/[:;=]/);
+      const rawVal = colonSplit.length >= 2 ? colonSplit.slice(1).join(' ') : nextLine;
+      const val = cleanAlphaField(rawVal);
+      if (val.length >= 3 && !containsKtpLabelWord(val)) {
+        return val;
+      }
+    }
+  }
+
+  return '';
+}
+
+function parseKtpFieldsFromText(
+  rawText,
+  knownHeaderProvCode = '',
+  knownDateCode = '',
+  isZoomedStrip = false,
+  isValueColumnCrop = false
+) {
+  const lines = rawText.split('\n').map((l) => l.trim()).filter(Boolean);
+  const headerProvCode = extractProvinceCodeFromHeader(rawText) || knownHeaderProvCode;
+
+  const { birthPlace, birthDate, ttlLineIdx } = extractKtpBirthInfo(lines);
+  const gender = extractKtpGender(lines);
+  const expectedDateCode = buildExpectedNikDateCode(birthDate, gender) || knownDateCode;
+
+  let bestValidNik = '';
+  let bestNikScore = -999;
+  let fallback16 = '';
+  let nikLineIdx = -1;
+
+  for (let idx = 0; idx < lines.length; idx++) {
+    const line = lines[idx];
+    const labelMatch = line.match(/(?:N[I1l|]K|HIK)\s*[:;=\-.]?\s*(.+)$/i);
+    if (!labelMatch) continue;
+
+    const afterLabel = labelMatch[1].replace(/^[lIi|!1]\s+/, '');
+    const tokens = afterLabel.trim().split(/\s+/);
+    const digitTokens = tokens
+      .map((t) => {
+        const clean = t.replace(/[^A-Za-z0-9|!]/g, '');
+        if (!clean) return '';
+        const norm = normalizeTokenLookalikes(clean).replace(/\D/g, '');
+        return norm.length / clean.length >= 0.6 ? norm : '';
+      })
+      .filter(Boolean);
+
+    const joined = digitTokens.join('');
+    const { valid, fallback, score } = extractBestNikFromDigitStream(
+      joined,
+      headerProvCode,
+      expectedDateCode,
+      true,
+      isZoomedStrip
+    );
+    if (valid && score > bestNikScore) {
+      bestNikScore = score;
+      bestValidNik = valid;
+      nikLineIdx = idx;
+    }
+    if (fallback && !fallback16) {
+      fallback16 = fallback;
+      if (nikLineIdx === -1) nikLineIdx = idx;
+    }
+  }
+
+  for (let idx = 0; idx < lines.length; idx++) {
+    const line = lines[idx];
+    const tokens = line.trim().split(/\s+/);
+    const digitTokens = tokens
+      .map((t) => {
+        const clean = t.replace(/[^A-Za-z0-9|!]/g, '');
+        if (!clean) return '';
+        const norm = normalizeTokenLookalikes(clean).replace(/\D/g, '');
+        return norm.length >= 3 && norm.length / clean.length >= 0.65 ? norm : '';
+      })
+      .filter(Boolean);
+
+    const joined = digitTokens.join('');
+    const { valid, fallback, score } = extractBestNikFromDigitStream(
+      joined,
+      headerProvCode,
+      expectedDateCode,
+      false,
+      isZoomedStrip
+    );
+    if (valid && score > bestNikScore) {
+      bestNikScore = score;
+      bestValidNik = valid;
+      if (nikLineIdx === -1) nikLineIdx = idx;
+    }
+    if (fallback && !fallback16) {
+      fallback16 = fallback;
+      if (nikLineIdx === -1) nikLineIdx = idx;
+    }
+  }
+
+  const { name: customerName, score: nameScore } = extractKtpName(
+    lines,
+    nikLineIdx,
+    ttlLineIdx,
+    isValueColumnCrop
+  );
+  const address = extractKtpAddress(lines, isValueColumnCrop);
+  const occupation = extractKtpOccupation(lines);
+
+  return {
+    nik: bestValidNik || fallback16 || '',
+    nikScore: bestNikScore,
+    headerProvCode,
+    expectedDateCode,
+    customerName,
+    nameScore,
+    birthPlace,
+    birthDate,
+    gender,
+    address,
+    occupation,
+  };
+}
+
+function resolveNikByDigitVoting(nikList, headerProvCode = '', expectedDateCode = '') {
+  const validList = nikList
+    .map((n) => applyHeaderGuidedProvinceRepair(n, headerProvCode))
+    .filter((n) => /^\d{16}$/.test(n));
+
+  if (validList.length === 0) return '';
+  if (validList.length === 1) return validList[0];
+
+  const votedChars = [];
+  for (let pos = 0; pos < 16; pos++) {
+    const counts = {};
+    for (const nik of validList) {
+      const ch = nik[pos];
+      counts[ch] = (counts[ch] || 0) + 1;
+    }
+    let bestChar = validList[0][pos];
+    let bestCount = -1;
+    for (const [ch, cnt] of Object.entries(counts)) {
+      if (cnt > bestCount) {
+        bestCount = cnt;
+        bestChar = ch;
+      }
+    }
+    votedChars.push(bestChar);
+  }
+
+  const votedNik = votedChars.join('');
+  if (isValidIndonesianNIKStructure(votedNik)) {
+    return votedNik;
+  }
+
+  let bestNik = validList[0];
+  let bestScore = -999;
+  for (const nik of validList) {
+    const sc = scoreNikCandidate(nik, headerProvCode, expectedDateCode, true, true);
+    if (sc > bestScore) {
+      bestScore = sc;
+      bestNik = nik;
+    }
+  }
+  return bestNik;
+}
+
 function cleanAndFixAccountCandidate(rawDigits) {
   if (!rawDigits) return '';
   let acc = rawDigits;
 
-  // Jika 14 digit diawali '11' (garis tepi layar terbaca '1' di depan 13 digit Mandiri), buang '1' depan
   if (acc.length === 14 && acc.startsWith('11')) {
     acc = acc.slice(1);
   }
-
-  // Jika 14 digit diawali '1' atau '0' (ikon Copy di kanan menempel tanpa spasi), ambil 13 digit awal
   if (acc.length === 14 && (acc.startsWith('1') || acc.startsWith('0'))) {
     acc = acc.slice(0, 13);
   }
-
-  // Koreksi prefix 13 digit Mandiri jika '3' tipis terbaca '9'
   if (acc.length === 13 && acc.startsWith('19')) {
     acc = '13' + acc.slice(2);
   }
@@ -242,17 +1522,13 @@ function parseRekeningFromText(rawText) {
   let fallbackDigits = '';
 
   for (const line of lines) {
-    // Lewati baris nominal saldo (Rp ...)
     if (/rp/i.test(line)) continue;
-
-    // Pecah per spasi agar ikon Copy di sebelah kanan tidak ikut digabung
     const tokens = line.trim().split(/\s+/);
 
     for (const rawToken of tokens) {
       const stripped = rawToken.replace(/[^A-Za-z0-9|!]/g, '');
       if (stripped.length < 10) continue;
 
-      // Hanya konversi huruf mirip angka jika token didominasi angka (>= 70% digit)
       const digitCount = (stripped.match(/\d/g) || []).length;
       if (digitCount / stripped.length < 0.7) continue;
 
@@ -271,11 +1547,9 @@ function parseRekeningFromText(rawText) {
     if (best13) break;
   }
 
-  // Fallback jika nomor rekening terpecah spasi di tengah (misal "121001 4980498")
   if (!best13) {
     for (const line of lines) {
       if (/rp/i.test(line)) continue;
-      // Buang token pendek non-angka di ujung kanan (ikon Copy) sebelum menggabungkan
       const filteredTokens = line
         .trim()
         .split(/\s+/)
@@ -306,11 +1580,9 @@ function parseRekeningFromText(rawText) {
   };
 }
 
-export async function extractTextFromImage(imageDataUrl, mode = 'rekening', onProgress) {
+export async function extractTextFromImage(imageSource, mode = 'rekening', onProgress) {
   let worker = null;
   try {
-    const { primaryUrl, secondaryUrl } = await prepareImagesForOCR(imageDataUrl, mode);
-
     worker = await createWorker('eng', 1, {
       logger: (m) => {
         if (m.status === 'recognizing text' && onProgress) {
@@ -319,13 +1591,140 @@ export async function extractTextFromImage(imageDataUrl, mode = 'rekening', onPr
       },
     });
 
+    if (mode === 'ktp') {
+      const {
+        valueColumnUrl,
+        nikCleanUrl,
+        nikOtsuUrl,
+        nikAdaptiveUrl,
+        leftBlockUrl,
+        rotatedUrl,
+        nikOtsuData,
+      } = await buildKtpPasses(imageSource);
+
+      const best = {
+        nik: '',
+        customerName: '',
+        birthPlace: '',
+        birthDate: '',
+        gender: '',
+        address: '',
+        occupation: '',
+      };
+      let bestNameScore = -999;
+      let headerProvCode = '';
+      let knownDateCode = '';
+
+      const nikStripResults = [];
+      const fallbackNikResults = [];
+
+      const passes = [
+        { name: 'Value Column (Full Margin)', url: valueColumnUrl, psm: '6', digitsOnly: false, isValueCol: true },
+        { name: 'NIK Strip Clean', url: nikCleanUrl, psm: '7', digitsOnly: true, isValueCol: false },
+        { name: 'NIK Strip Otsu', url: nikOtsuUrl, psm: '7', digitsOnly: true, isValueCol: false },
+        { name: 'NIK Strip Adaptive', url: nikAdaptiveUrl, psm: '7', digitsOnly: true, isValueCol: false },
+        { name: 'Full Left Block', url: leftBlockUrl, psm: '6', digitsOnly: false, isValueCol: false },
+        { name: 'Rotated 90deg', url: rotatedUrl, psm: '3', digitsOnly: false, isValueCol: false },
+      ];
+
+      for (const pass of passes) {
+        if (
+          pass.name === 'Rotated 90deg' &&
+          best.customerName &&
+          best.birthDate &&
+          nikStripResults.length > 0
+        ) {
+          break;
+        }
+
+        try {
+          await worker.setParameters({
+            tessedit_pageseg_mode: pass.psm,
+            tessedit_char_whitelist: pass.digitsOnly ? '0123456789' : '',
+          });
+        } catch {
+          // Abaikan jika parameter tidak didukung
+        }
+
+        const { data } = await worker.recognize(pass.url);
+        console.log(`[L-Rekap OCR KTP - ${pass.name}]:`, data.text);
+        const parsed = parseKtpFieldsFromText(
+          data.text || '',
+          headerProvCode,
+          knownDateCode,
+          pass.digitsOnly,
+          pass.isValueCol
+        );
+
+        if (parsed.headerProvCode && !headerProvCode) {
+          headerProvCode = parsed.headerProvCode;
+        }
+        if (parsed.expectedDateCode && !knownDateCode) {
+          knownDateCode = parsed.expectedDateCode;
+        }
+
+        if (parsed.nik) {
+          if (pass.digitsOnly) {
+            nikStripResults.push(parsed.nik);
+          } else {
+            fallbackNikResults.push(parsed.nik);
+          }
+        }
+
+        if (!pass.digitsOnly) {
+          if (parsed.customerName && !containsPlaceOrCityWord(parsed.customerName) && parsed.nameScore > bestNameScore) {
+            bestNameScore = parsed.nameScore;
+            best.customerName = parsed.customerName;
+          }
+          if (parsed.birthPlace && !best.birthPlace) {
+            best.birthPlace = parsed.birthPlace;
+          }
+          if (parsed.birthDate && !best.birthDate) {
+            best.birthDate = parsed.birthDate;
+          }
+          if (parsed.gender && !best.gender) {
+            best.gender = parsed.gender;
+          }
+          if (parsed.address && parsed.address.length > best.address.length) {
+            best.address = parsed.address;
+          }
+          if (parsed.occupation && !best.occupation) {
+            best.occupation = parsed.occupation;
+          }
+        }
+      }
+
+      if (best.customerName) {
+        best.customerName = best.customerName.replace(/^[A-Z]\s+(?=[A-Z]{3,})/, '').trim();
+        if (containsPlaceOrCityWord(best.customerName)) {
+          best.customerName = '';
+        }
+      }
+
+      const finalDateCode = buildExpectedNikDateCode(best.birthDate, best.gender) || knownDateCode;
+      const pool = nikStripResults.length > 0 ? nikStripResults : fallbackNikResults;
+      const votedNik = resolveNikByDigitVoting(pool, headerProvCode, finalDateCode);
+
+      best.nik = votedNik
+        ? refineNikWithOcrAProfile(
+            votedNik,
+            nikOtsuData.binary,
+            nikOtsuData.width,
+            nikOtsuData.height,
+            finalDateCode
+          )
+        : '';
+
+      return best;
+    }
+
+    const { primaryUrl, secondaryUrl } = await prepareImagesForOCR(imageSource, mode);
+
     if (mode === 'rekening') {
-      // PASS 1: Red-Channel + Gaussian Anti-Moire + Local Adaptive Binary
       const res1 = await worker.recognize(primaryUrl);
       console.log('[L-Rekap OCR Pass 1]:', res1.data.text);
       let parsed = parseRekeningFromText(res1.data.text || '');
 
-      // PASS 2: Local-Normalized Grayscale (jika Pass 1 belum dapat 13 digit penuh)
       if (parsed.accountNumber.length !== 13 && secondaryUrl) {
         const res2 = await worker.recognize(secondaryUrl);
         console.log('[L-Rekap OCR Pass 2]:', res2.data.text);
@@ -358,6 +1757,17 @@ export async function extractTextFromImage(imageDataUrl, mode = 'rekening', onPr
     return '';
   } catch (error) {
     console.error('OCR Error:', error);
+    if (mode === 'ktp') {
+      return {
+        nik: '',
+        customerName: '',
+        birthPlace: '',
+        birthDate: '',
+        gender: '',
+        address: '',
+        occupation: '',
+      };
+    }
     return mode === 'rekening' ? { accountNumber: '', detectedProduct: '' } : '';
   } finally {
     if (worker) {
@@ -365,5 +1775,3 @@ export async function extractTextFromImage(imageDataUrl, mode = 'rekening', onPr
     }
   }
 }
-
-// SOFAR INI YG PALING GG
