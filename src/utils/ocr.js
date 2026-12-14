@@ -539,30 +539,160 @@ function stretchContrast(gray, lowPct = 0.008, highPct = 0.86) {
   return out;
 }
 
-// Bangun 3 strip zoom 3.0x khusus pita angka NIK
+// Cari kotak presisi yang HANYA membungkus 16 digit NIK (di atas baris Nama & di kanan label "NIK :")
+function locateIsolatedNikDigitsBox(leftStretched, width, height) {
+  if (!leftStretched || width < 400 || height < 200) return null;
+
+  const sharp = unsharpMaskGray(leftStretched, width, height, 0.65);
+  // Pita NIK di e-KTP selalu berada di y = 11.5%..25.0% (baris Nama dimulai >= 25.5%)
+  const yMin = Math.floor(height * 0.115);
+  const yMax = Math.floor(height * 0.25);
+  const xMin = Math.floor(width * 0.02);
+  const xMax = width - 4;
+
+  const thresh = applyLocalRectOtsu(sharp, width, xMin, yMin, xMax, yMax, -4);
+  const binary = new Uint8ClampedArray(width * height);
+  for (let y = yMin; y <= yMax; y++) {
+    const off = y * width;
+    for (let x = xMin; x <= xMax; x++) {
+      binary[off + x] = sharp[off + x] < thresh ? 0 : 255;
+    }
+  }
+
+  const minRowInk = Math.max(20, Math.round((xMax - xMin) * 0.06));
+  const bands = [];
+  let startY = -1;
+  for (let y = yMin; y <= yMax; y++) {
+    let cnt = 0;
+    for (let x = xMin; x <= xMax; x++) {
+      if (binary[y * width + x] === 0) cnt++;
+    }
+    if (cnt >= minRowInk) {
+      if (startY === -1) startY = y;
+    } else if (startY !== -1) {
+      if (y - startY >= 12) bands.push([startY, y - 1]);
+      startY = -1;
+    }
+  }
+  if (startY !== -1 && yMax - startY >= 12) bands.push([startY, yMax]);
+
+  let bestBox = null;
+  let bestScore = -999;
+
+  for (const [by0, by1] of bands) {
+    const bH = by1 - by0 + 1;
+    if (bH < 12 || bH > 85) continue;
+
+    const minColInk = Math.max(3, Math.round(bH * 0.20));
+    const runs = [];
+    let rStart = -1;
+    for (let x = xMin; x <= xMax; x++) {
+      let cnt = 0;
+      for (let y = by0; y <= by1; y++) {
+        if (binary[y * width + x] === 0) cnt++;
+      }
+      if (cnt >= minColInk) {
+        if (rStart === -1) rStart = x;
+      } else if (rStart !== -1) {
+        if (x - rStart >= 2) runs.push([rStart, x - 1]);
+        rStart = -1;
+      }
+    }
+    if (rStart !== -1 && xMax - rStart + 1 >= 2) runs.push([rStart, xMax]);
+    if (runs.length < 4) continue;
+
+    // Gabungkan run berdekatan menjadi cluster kata/angka; pisahkan celah lebar antara "NIK", ":", dan 16 digit
+    const clusters = [];
+    let cur = [runs[0][0], runs[0][1], [runs[0]]];
+    for (let i = 1; i < runs.length; i++) {
+      if (runs[i][0] - cur[1] <= bH * 0.50) {
+        cur[1] = runs[i][1];
+        cur[2].push(runs[i]);
+      } else {
+        clusters.push(cur);
+        cur = [runs[i][0], runs[i][1], [runs[i]]];
+      }
+    }
+    clusters.push(cur);
+
+    for (const [cx0, cx1, cRuns] of clusters) {
+      // Buang titik dua ':' jika menempel tipis di ujung kiri cluster digit
+      let trimIdx = 0;
+      while (trimIdx < cRuns.length - 1) {
+        const [rx0, rx1] = cRuns[trimIdx];
+        let ry0 = by1;
+        let ry1 = by0;
+        for (let y = by0; y <= by1; y++) {
+          for (let x = rx0; x <= rx1; x++) {
+            if (binary[y * width + x] === 0) {
+              if (y < ry0) ry0 = y;
+              if (y > ry1) ry1 = y;
+            }
+          }
+        }
+        const rH = ry1 - ry0 + 1;
+        const rW = rx1 - rx0 + 1;
+        if (rH < bH * 0.65 || rW < bH * 0.24) {
+          trimIdx++;
+        } else {
+          break;
+        }
+      }
+
+      const digitX0 = cRuns[trimIdx][0];
+      const digitX1 = cx1;
+      const span = digitX1 - digitX0 + 1;
+      if (digitX0 < width * 0.16) continue;
+      if (span < width * 0.34) continue;
+
+      const aspect = span / bH;
+      if (aspect < 7.5 || aspect > 18.5) continue;
+
+      const sc = span - Math.abs(aspect - 13.0) * 24;
+      if (sc > bestScore) {
+        bestScore = sc;
+        bestBox = {
+          x0: Math.max(0, digitX0 - 6),
+          y0: Math.max(0, by0 - 5),
+          x1: Math.min(width - 1, digitX1 + 6),
+          y1: Math.min(height - 1, by1 + 5),
+        };
+      }
+    }
+  }
+
+  return bestBox;
+}
+
+// Bangun 3 strip zoom 3.0x yang HANYA berisi 16 digit NIK dengan padding putih bersih
 function buildZoomedNikStrips(leftStretched, width, height) {
-  const y0 = Math.floor(height * 0.10);
-  const y1 = Math.floor(height * 0.30);
-  const x0 = Math.floor(width * 0.21);
-  const x1 = width - 4;
-  const srcW = x1 - x0;
-  const srcH = y1 - y0;
-  if (srcW < 150 || srcH < 20) return [];
+  const detected = locateIsolatedNikDigitsBox(leftStretched, width, height);
+  const box = detected || {
+    x0: Math.floor(width * 0.22),
+    y0: Math.floor(height * 0.125),
+    x1: width - 4,
+    y1: Math.floor(height * 0.235),
+  };
+
+  const srcW = box.x1 - box.x0 + 1;
+  const srcH = box.y1 - box.y0 + 1;
+  if (srcW < 150 || srcH < 14) return [];
 
   const subGray = new Uint8ClampedArray(srcW * srcH);
   for (let y = 0; y < srcH; y++) {
     for (let x = 0; x < srcW; x++) {
-      subGray[y * srcW + x] = leftStretched[(y0 + y) * width + (x0 + x)];
+      subGray[y * srcW + x] = leftStretched[(box.y0 + y) * width + (box.x0 + x)];
     }
   }
 
-  const sharpGray = unsharpMaskGray(subGray, srcW, srcH, 0.75);
-  const crispOtsu = applyOtsuThreshold(sharpGray, -8);
-  const adaptiveBin = applyLocalAdaptiveThreshold(sharpGray, srcW, srcH, 16, 11, false);
+  const sharpGray = unsharpMaskGray(subGray, srcW, srcH, 0.7);
+  const crispOtsu = applyOtsuThreshold(sharpGray, -6);
+  const softOtsu = applyOtsuThreshold(sharpGray, 6);
 
   const scale = 3.0;
-  const dstW = Math.round(srcW * scale);
-  const dstH = Math.round(srcH * scale);
+  const pad = 28;
+  const dstW = Math.round(srcW * scale) + pad * 2;
+  const dstH = Math.round(srcH * scale) + pad * 2;
 
   function renderStrip(buffer) {
     const srcCanvas = document.createElement('canvas');
@@ -583,268 +713,19 @@ function buildZoomedNikStrips(leftStretched, width, height) {
     dstCanvas.width = dstW;
     dstCanvas.height = dstH;
     const dCtx = dstCanvas.getContext('2d');
+    dCtx.fillStyle = '#ffffff';
+    dCtx.fillRect(0, 0, dstW, dstH);
     dCtx.imageSmoothingEnabled = true;
     dCtx.imageSmoothingQuality = 'high';
-    dCtx.drawImage(srcCanvas, 0, 0, dstW, dstH);
+    dCtx.drawImage(srcCanvas, pad, pad, Math.round(srcW * scale), Math.round(srcH * scale));
     return dstCanvas.toDataURL('image/png');
   }
 
   return [
     { label: 'NIK Strip Zoom (Sharp Gray)', url: renderStrip(sharpGray) },
     { label: 'NIK Strip Zoom (Crisp Otsu)', url: renderStrip(crispOtsu) },
-    { label: 'NIK Strip Zoom (Adaptive)', url: renderStrip(adaptiveBin) },
+    { label: 'NIK Strip Zoom (Soft Otsu)', url: renderStrip(softOtsu) },
   ];
-}
-
-// Segmentasi presisi 16 slot digit OCR-A dengan analisis tiang tengah (1 vs 3) dan celah kiri bawah (5 vs 6)
-function analyzeOcrADigitSlots(nikGrayData) {
-  if (!nikGrayData?.gray) return null;
-  const { gray, width, height } = nikGrayData;
-  if (width < 400 || height < 200) return null;
-
-  const yScanStart = Math.floor(height * 0.08);
-  const yScanEnd = Math.floor(height * 0.32);
-  const xScanStart = Math.floor(width * 0.19);
-  const xScanEnd = width - 2;
-
-  const localThresh = applyLocalRectOtsu(gray, width, xScanStart, yScanStart, xScanEnd, yScanEnd, -5);
-  const binary = new Uint8ClampedArray(width * height);
-  for (let y = yScanStart; y <= yScanEnd; y++) {
-    const rowOff = y * width;
-    for (let x = xScanStart; x <= xScanEnd; x++) {
-      binary[rowOff + x] = gray[rowOff + x] < localThresh ? 0 : 255;
-    }
-  }
-
-  const minRowInk = Math.max(25, Math.round((xScanEnd - xScanStart) * 0.08));
-  const bands = [];
-  let startY = -1;
-  for (let y = yScanStart; y <= yScanEnd; y++) {
-    let cnt = 0;
-    for (let x = xScanStart; x <= xScanEnd; x++) {
-      if (binary[y * width + x] === 0) cnt++;
-    }
-    if (cnt >= minRowInk) {
-      if (startY === -1) startY = y;
-    } else if (startY !== -1) {
-      if (y - startY >= 14) bands.push([startY, y - 1]);
-      startY = -1;
-    }
-  }
-  if (startY !== -1 && yScanEnd - startY >= 14) bands.push([startY, yScanEnd]);
-  if (bands.length === 0) return null;
-
-  let bestBand = bands[0];
-  let bestSpan = -1;
-  for (const [by0, by1] of bands) {
-    let lx = xScanEnd;
-    let rx = xScanStart;
-    for (let y = by0; y <= by1; y++) {
-      for (let x = xScanStart; x <= xScanEnd; x++) {
-        if (binary[y * width + x] === 0) {
-          if (x < lx) lx = x;
-          if (x > rx) rx = x;
-        }
-      }
-    }
-    if (rx - lx > bestSpan) {
-      bestSpan = rx - lx;
-      bestBand = [by0, by1];
-    }
-  }
-
-  const [yTop, yBottom] = bestBand;
-  const bandH = yBottom - yTop + 1;
-  if (bandH < 14 || bandH > 90) return null;
-
-  const minColInk = Math.max(4, Math.round(bandH * 0.22));
-  const runs = [];
-  let rStart = -1;
-  for (let x = xScanStart; x <= xScanEnd; x++) {
-    let cnt = 0;
-    for (let y = yTop; y <= yBottom; y++) {
-      if (binary[y * width + x] === 0) cnt++;
-    }
-    if (cnt >= minColInk) {
-      if (rStart === -1) rStart = x;
-    } else if (rStart !== -1) {
-      if (x - rStart >= 3) runs.push([rStart, x - 1]);
-      rStart = -1;
-    }
-  }
-  if (rStart !== -1 && xScanEnd - rStart + 1 >= 3) runs.push([rStart, xScanEnd]);
-  if (runs.length === 0) return null;
-
-  // Pisahkan cluster dengan celah ketat (<= 0.42 * bandH) agar titik dua ':' tidak ikut tergabung
-  const clusters = [];
-  let cur = [...runs[0]];
-  for (let i = 1; i < runs.length; i++) {
-    if (runs[i][0] - cur[1] <= bandH * 0.42) {
-      cur[1] = runs[i][1];
-    } else {
-      clusters.push(cur);
-      cur = [...runs[i]];
-    }
-  }
-  clusters.push(cur);
-
-  let digitCluster = clusters[clusters.length - 1];
-  for (const c of clusters) {
-    if (c[1] - c[0] > digitCluster[1] - digitCluster[0]) {
-      digitCluster = c;
-    }
-  }
-
-  let clusterRuns = runs.filter(
-    ([a, b]) => a >= digitCluster[0] && b <= digitCluster[1] && b - a + 1 <= bandH * 1.15
-  );
-
-  // Buang titik dua ':' di ujung kiri jika tingginya pendek (< 0.65 * bandH)
-  while (clusterRuns.length > 16) {
-    const [fx0, fx1] = clusterRuns[0];
-    let fy0 = yBottom;
-    let fy1 = yTop;
-    for (let y = yTop; y <= yBottom; y++) {
-      for (let x = fx0; x <= fx1; x++) {
-        if (binary[y * width + x] === 0) {
-          if (y < fy0) fy0 = y;
-          if (y > fy1) fy1 = y;
-        }
-      }
-    }
-    if (fy1 - fy0 + 1 < bandH * 0.68) {
-      clusterRuns.shift();
-    } else {
-      break;
-    }
-  }
-
-  let digitBoxes = [];
-  if (clusterRuns.length === 16) {
-    digitBoxes = clusterRuns;
-  } else {
-    const xLeft = clusterRuns.length > 0 ? clusterRuns[0][0] : digitCluster[0];
-    const xRight = clusterRuns.length > 0 ? clusterRuns[clusterRuns.length - 1][1] : digitCluster[1];
-    const span = xRight - xLeft + 1;
-    const slotW = span / 16;
-    if (slotW < bandH * 0.40 || slotW > bandH * 1.15) return null;
-    for (let k = 0; k < 16; k++) {
-      digitBoxes.push([
-        Math.round(xLeft + k * slotW),
-        Math.min(width - 1, Math.round(xLeft + (k + 1) * slotW)),
-      ]);
-    }
-  }
-
-  function zoneInkDensity(sx, ex, cyTop, cyBottom, u0, u1, v0, v1, skipMidBar = false) {
-    const w = ex - sx + 1;
-    const h = cyBottom - cyTop + 1;
-    const xStart = sx + Math.floor(w * u0);
-    const xEnd = Math.min(ex, sx + Math.ceil(w * u1));
-    const yStart = cyTop + Math.floor(h * v0);
-    const yEnd = Math.min(cyBottom, cyTop + Math.ceil(h * v1));
-
-    let activeRows = 0;
-    let totalRows = 0;
-    for (let y = yStart; y <= yEnd; y++) {
-      const relY = (y - cyTop) / h;
-      if (skipMidBar && relY >= 0.44 && relY <= 0.56) continue;
-      totalRows++;
-      for (let x = xStart; x <= xEnd; x++) {
-        if (binary[y * width + x] === 0) {
-          activeRows++;
-          break;
-        }
-      }
-    }
-    return totalRows > 0 ? activeRows / totalRows : 0;
-  }
-
-  function zoneDarkness(sx, ex, cyTop, cyBottom, u0, u1, v0, v1) {
-    const w = ex - sx + 1;
-    const h = cyBottom - cyTop + 1;
-    const xStart = sx + Math.floor(w * u0);
-    const xEnd = Math.min(ex, sx + Math.ceil(w * u1));
-    const yStart = cyTop + Math.floor(h * v0);
-    const yEnd = Math.min(cyBottom, cyTop + Math.ceil(h * v1));
-
-    let rowMinsSum = 0;
-    let rows = 0;
-    for (let y = yStart; y <= yEnd; y++) {
-      let minVal = 255;
-      for (let x = xStart; x <= xEnd; x++) {
-        const g = gray[y * width + x];
-        if (g < minVal) minVal = g;
-      }
-      rowMinsSum += 255 - minVal;
-      rows++;
-    }
-    return rows > 0 ? rowMinsSum / rows : 0;
-  }
-
-  return digitBoxes.map(([sx, ex]) => {
-    const slotW = ex - sx + 1;
-    if (slotW < 6) return null;
-
-    let cyTop = yBottom;
-    let cyBottom = yTop;
-    for (let y = yTop; y <= yBottom; y++) {
-      for (let x = sx; x <= ex; x++) {
-        if (binary[y * width + x] === 0) {
-          if (y < cyTop) cyTop = y;
-          if (y > cyBottom) cyBottom = y;
-          break;
-        }
-      }
-    }
-    if (cyBottom - cyTop + 1 < 12) {
-      cyTop = yTop;
-      cyBottom = yBottom;
-    }
-
-    // 1 vs 3: berhenti di v=0.76 agar kaki horizontal OCR-A '1' tidak mengotori kuadran bawah
-    const centerStem = zoneInkDensity(sx, ex, cyTop, cyBottom, 0.38, 0.62, 0.22, 0.76, true);
-    const upperRight = zoneInkDensity(sx, ex, cyTop, cyBottom, 0.68, 0.94, 0.22, 0.44, false);
-    const lowerRight = zoneInkDensity(sx, ex, cyTop, cyBottom, 0.68, 0.94, 0.54, 0.76, false);
-    const upperLeftMid = zoneInkDensity(sx, ex, cyTop, cyBottom, 0.06, 0.34, 0.24, 0.44, false);
-    const lowerLeftMid = zoneInkDensity(sx, ex, cyTop, cyBottom, 0.06, 0.34, 0.54, 0.74, false);
-
-    if (centerStem >= 0.54 && upperRight <= 0.32 && lowerRight <= 0.32 && lowerLeftMid <= 0.34) {
-      return '1';
-    }
-    if (centerStem <= 0.36 && upperRight >= 0.45 && lowerRight >= 0.45 && upperLeftMid <= 0.32 && lowerLeftMid <= 0.32) {
-      return '3';
-    }
-
-    // 5 vs 6: cek dinding kiri atas (v=0.20..0.42) vs celah kiri tepat di bawah palang tengah (v=0.55..0.71)
-    const upperLeftWall = zoneInkDensity(sx, ex, cyTop, cyBottom, 0.05, 0.38, 0.20, 0.42, false);
-    const lowerLeftGap = zoneInkDensity(sx, ex, cyTop, cyBottom, 0.05, 0.38, 0.55, 0.71, false);
-    const upperLeftDark = zoneDarkness(sx, ex, cyTop, cyBottom, 0.05, 0.38, 0.20, 0.42);
-    const lowerLeftDark = zoneDarkness(sx, ex, cyTop, cyBottom, 0.05, 0.38, 0.55, 0.71);
-
-    if (
-      upperLeftWall >= 0.50 &&
-      upperRight <= 0.35 &&
-      lowerRight >= 0.45 &&
-      (lowerLeftGap <= 0.32 || (upperLeftDark > 45 && lowerLeftDark < upperLeftDark * 0.58))
-    ) {
-      return '5';
-    }
-    if (
-      upperLeftWall >= 0.50 &&
-      upperRight <= 0.36 &&
-      lowerRight >= 0.45 &&
-      lowerLeftGap >= 0.52 &&
-      lowerLeftDark >= upperLeftDark * 0.65
-    ) {
-      return '6';
-    }
-    if (upperLeftWall >= 0.48 && lowerLeftGap >= 0.48 && upperRight >= 0.46 && lowerRight >= 0.46) {
-      return '8';
-    }
-
-    return null;
-  });
 }
 
 function isPlausibleKtpBirthYear2(yy2) {
@@ -853,8 +734,56 @@ function isPlausibleKtpBirthYear2(yy2) {
   return yy2 >= 20 || yy2 <= maxYoungYear2;
 }
 
-// Perbaiki 1 digit tertukar (6<->5, 3<->1, 8<->6) jika kandidat NIK belum lolos struktur resmi Dukcapil
-function repairStructuralDigitConfusion(nik16, slotHints = null) {
+export function isValidIndonesianNIKStructure(nik16) {
+  if (!/^\d{16}$/.test(nik16)) return false;
+
+  const prov = parseInt(nik16.slice(0, 2), 10);
+  const kab = parseInt(nik16.slice(2, 4), 10);
+  const kec = parseInt(nik16.slice(4, 6), 10);
+  let day = parseInt(nik16.slice(6, 8), 10);
+  const month = parseInt(nik16.slice(8, 10), 10);
+  const seq = parseInt(nik16.slice(12, 16), 10);
+
+  if (day > 40) day -= 40;
+
+  if (!KNOWN_PROVINCE_CODES.has(prov)) return false;
+  const validKabKota = (kab >= 1 && kab <= 29) || (kab >= 71 && kab <= 79);
+  if (!validKabKota) return false;
+  if (kec < 1 || kec > 59 || seq < 1) return false;
+  if (month < 1 || month > 12 || day < 1 || day > 31) return false;
+
+  const maxDaysByMonth = [0, 31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+  if (day > maxDaysByMonth[month]) return false;
+
+  return true;
+}
+
+export function isKnownIndonesianProvince(nik16) {
+  if (!/^\d{16}$/.test(nik16)) return false;
+  return KNOWN_PROVINCE_CODES.has(parseInt(nik16.slice(0, 2), 10));
+}
+
+function applyHeaderGuidedProvinceRepair(nik16, headerProvCode = '') {
+  if (!/^\d{16}$/.test(nik16) || !/^\d{2}$/.test(headerProvCode)) return nik16;
+  const currentProv = nik16.slice(0, 2);
+  if (currentProv === headerProvCode) return nik16;
+
+  const diffCount =
+    (currentProv[0] !== headerProvCode[0] ? 1 : 0) +
+    (currentProv[1] !== headerProvCode[1] ? 1 : 0);
+
+  if (diffCount === 1) {
+    const repaired = headerProvCode + nik16.slice(2);
+    if (isValidIndonesianNIKStructure(repaired)) {
+      return repaired;
+    }
+  }
+
+  return nik16;
+}
+
+// Perbaiki 1 digit lookalike HANYA jika kandidat awal tidak valid secara struktur Dukcapil
+function repairStructuralDigitConfusion(nik16) {
   if (!/^\d{16}$/.test(nik16)) return nik16;
   if (isValidIndonesianNIKStructure(nik16)) return nik16;
 
@@ -862,8 +791,10 @@ function repairStructuralDigitConfusion(nik16, slotHints = null) {
     '6': ['5', '8'],
     '5': ['6', '8'],
     '3': ['1', '8'],
-    '1': ['3', '7'],
-    '8': ['6', '5', '3'],
+    '1': ['3', '7', '4'],
+    '7': ['1', '2'],
+    '8': ['6', '5', '3', '0'],
+    '0': ['8'],
   };
 
   let bestRepaired = nik16;
@@ -876,7 +807,6 @@ function repairStructuralDigitConfusion(nik16, slotHints = null) {
       const cand = nik16.slice(0, i) + alt + nik16.slice(i + 1);
       if (!isValidIndonesianNIKStructure(cand)) continue;
       let sc = 50;
-      if (Array.isArray(slotHints) && slotHints[i] === alt) sc += 40;
       if (i === 2 || i === 4) sc += 25;
       if (sc > bestScore) {
         bestScore = sc;
@@ -888,19 +818,129 @@ function repairStructuralDigitConfusion(nik16, slotHints = null) {
   return bestRepaired;
 }
 
+function extractProvinceCodeFromHeader(rawText) {
+  for (const entry of PROVINCE_NAME_TO_CODE) {
+    if (entry.pattern.test(rawText)) {
+      return entry.code;
+    }
+  }
+  return '';
+}
+
+function buildExpectedNikDateParts(birthDate, gender) {
+  if (!birthDate) {
+    return { expectedDateCode: '', expectedMonthYear: '', expectedDayMod40: '' };
+  }
+  const parts = birthDate.split('-');
+  if (parts.length !== 3) {
+    return { expectedDateCode: '', expectedMonthYear: '', expectedDayMod40: '' };
+  }
+  const yy = parts[0].slice(2, 4);
+  const mm = parts[1];
+  let ddNum = parseInt(parts[2], 10);
+  if (isNaN(ddNum) || ddNum < 1 || ddNum > 31) {
+    return { expectedDateCode: '', expectedMonthYear: '', expectedDayMod40: '' };
+  }
+
+  const expectedDayMod40 = String(ddNum).padStart(2, '0');
+  const expectedMonthYear = `${mm}${yy}`;
+
+  if (gender === 'Perempuan' || gender === 'Laki-laki') {
+    const adjustedDay = gender === 'Perempuan' ? ddNum + 40 : ddNum;
+    return {
+      expectedDateCode: `${String(adjustedDay).padStart(2, '0')}${mm}${yy}`,
+      expectedMonthYear,
+      expectedDayMod40,
+    };
+  }
+
+  return {
+    expectedDateCode: '',
+    expectedMonthYear,
+    expectedDayMod40,
+  };
+}
+
+function scoreNikCandidate(
+  nik16,
+  headerProvCode,
+  expectedDateCode,
+  expectedMonthYear,
+  expectedDayMod40,
+  isExplicitLine
+) {
+  if (!/^\d{16}$/.test(nik16)) return -999;
+  let score = 0;
+  if (isValidIndonesianNIKStructure(nik16)) score += 100;
+  if (isKnownIndonesianProvince(nik16)) score += 40;
+  if (isExplicitLine) score += 50;
+  if (headerProvCode && nik16.slice(0, 2) === headerProvCode) score += 110;
+
+  if (expectedDateCode && nik16.slice(6, 12) === expectedDateCode) {
+    score += 160;
+  } else {
+    if (expectedMonthYear && nik16.slice(8, 12) === expectedMonthYear) score += 95;
+    if (expectedDayMod40) {
+      const dayVal = parseInt(nik16.slice(6, 8), 10);
+      const modDay = String(dayVal > 40 ? dayVal - 40 : dayVal).padStart(2, '0');
+      if (modDay === expectedDayMod40) score += 65;
+    }
+  }
+
+  if (isPlausibleKtpBirthYear2(parseInt(nik16.slice(10, 12), 10))) score += 20;
+
+  const seqNum = parseInt(nik16.slice(12, 16), 10);
+  if (seqNum >= 1 && seqNum <= 2999) score += 15;
+
+  return score;
+}
+
+function extractBestNikFromDigitStream(
+  digitStream,
+  headerProvCode = '',
+  expectedDateCode = '',
+  expectedMonthYear = '',
+  expectedDayMod40 = '',
+  isExplicitLine = false
+) {
+  if (!digitStream || digitStream.length < 16) return { valid: '', fallback: '', score: -999 };
+  let bestValid = '';
+  let bestScore = -999;
+  let fallback = '';
+
+  for (let i = 0; i <= digitStream.length - 16; i++) {
+    const rawSub = digitStream.slice(i, i + 16);
+    const provRepaired = applyHeaderGuidedProvinceRepair(rawSub, headerProvCode);
+    const candidate = repairStructuralDigitConfusion(provRepaired);
+    const sc = scoreNikCandidate(
+      candidate,
+      headerProvCode,
+      expectedDateCode,
+      expectedMonthYear,
+      expectedDayMod40,
+      isExplicitLine
+    );
+
+    if (isValidIndonesianNIKStructure(candidate) && sc > bestScore) {
+      bestScore = sc;
+      bestValid = candidate;
+    }
+    if (!fallback) fallback = candidate;
+  }
+
+  return { valid: bestValid, fallback, score: bestScore };
+}
+
 function resolveBestNik(
   nikCandidates,
   headerProvCode = '',
   expectedDateCode = '',
   expectedMonthYear = '',
-  expectedDayMod40 = '',
-  nikGrayData = null
+  expectedDayMod40 = ''
 ) {
-  const slotHints = analyzeOcrADigitSlots(nikGrayData);
-
   const validList = nikCandidates
     .map((n) => applyHeaderGuidedProvinceRepair(n, headerProvCode))
-    .map((n) => repairStructuralDigitConfusion(n, slotHints))
+    .map((n) => repairStructuralDigitConfusion(n))
     .filter((n) => /^\d{16}$/.test(n));
 
   if (validList.length === 0) return '';
@@ -915,11 +955,22 @@ function resolveBestNik(
   );
   const baseline = pool[0];
 
+  // Cek apakah baseline tidak tergeser (selaras dengan tanggal lahir atau kode provinsi)
+  const isAlignedWithDate =
+    (/^\d{6}$/.test(expectedDateCode) && baseline.slice(6, 12) === expectedDateCode) ||
+    (/^\d{4}$/.test(expectedMonthYear) && baseline.slice(8, 12) === expectedMonthYear);
+  const isAlignedWithProv =
+    /^\d{2}$/.test(headerProvCode) &&
+    (baseline[0] === headerProvCode[0] || baseline[1] === headerProvCode[1]);
+
   const chars = baseline.split('');
   for (let k = 0; k < 16; k++) {
-    if (k < 2 && /^\d{2}$/.test(headerProvCode)) {
-      chars[k] = headerProvCode[k];
-      continue;
+    if (k < 2 && /^\d{2}$/.test(headerProvCode) && (isAlignedWithDate || isAlignedWithProv)) {
+      const testProv = headerProvCode + chars.slice(2).join('');
+      if (isValidIndonesianNIKStructure(testProv)) {
+        chars[k] = headerProvCode[k];
+        continue;
+      }
     }
 
     if (
@@ -939,6 +990,7 @@ function resolveBestNik(
         continue;
       }
     }
+
     if (k >= 6 && k <= 7 && /^\d{2}$/.test(expectedDayMod40)) {
       const curDay = parseInt(chars[6] + chars[7], 10);
       const isFemale = curDay > 40;
@@ -952,48 +1004,26 @@ function resolveBestNik(
 
     const votes = new Map();
     for (const cand of pool) {
+      const w = scoreNikCandidate(
+        cand,
+        headerProvCode,
+        expectedDateCode,
+        expectedMonthYear,
+        expectedDayMod40,
+        true
+      );
       const ch = cand[k];
-      votes.set(ch, (votes.get(ch) || 0) + 1);
-    }
-
-    const hint = Array.isArray(slotHints) ? slotHints[k] : null;
-    const involvesOneThree = votes.has('1') || votes.has('3') || chars[k] === '1' || chars[k] === '3';
-    const involvesFiveSixEight =
-      votes.has('5') ||
-      votes.has('6') ||
-      votes.has('8') ||
-      chars[k] === '5' ||
-      chars[k] === '6' ||
-      chars[k] === '8';
-
-    if (
-      (involvesOneThree && (hint === '1' || hint === '3')) ||
-      (involvesFiveSixEight && (hint === '5' || hint === '6' || hint === '8'))
-    ) {
-      const candidate = chars.slice(0, k).concat([hint], chars.slice(k + 1)).join('');
-      if (isValidIndonesianNIKStructure(candidate)) {
-        if (k === 10 || k === 11) {
-          const candYy = parseInt(candidate.slice(10, 12), 10);
-          const curYy = parseInt(chars.slice(10, 12).join(''), 10);
-          if (isPlausibleKtpBirthYear2(candYy) || !isPlausibleKtpBirthYear2(curYy)) {
-            chars[k] = hint;
-            continue;
-          }
-        } else {
-          chars[k] = hint;
-          continue;
-        }
-      }
+      votes.set(ch, (votes.get(ch) || 0) + Math.max(10, w));
     }
 
     let bestChar = chars[k];
     let bestScore = -999;
-    for (const [ch, cnt] of votes.entries()) {
+    for (const [ch, scTotal] of votes.entries()) {
       const testCand = chars.slice(0, k).concat([ch], chars.slice(k + 1)).join('');
       if (!isValidIndonesianNIKStructure(testCand)) continue;
-      let sc = cnt * 10;
+      let sc = scTotal;
       if ((k === 10 || k === 11) && isPlausibleKtpBirthYear2(parseInt(testCand.slice(10, 12), 10))) {
-        sc += 25;
+        sc += 35;
       }
       if (sc > bestScore) {
         bestScore = sc;
@@ -1426,7 +1456,7 @@ async function buildKtpPasses(source) {
     return { cleanGray, width: dstW, height: dstH };
   }
 
-  // Pass 1: Blok Teks Kiri Lengkap (lebar 0.705 agar bingkai foto/tanda tangan kanan tidak ikut)
+  // Pass 1: Blok Teks Kiri Lengkap
   const leftBlock = extractMaxRgbFromCard(0.01, 0.015, 0.705, 0.945, 1300, false, 16);
   const leftFlat = normalizeIlluminationFlatField(leftBlock.cleanGray, leftBlock.width, leftBlock.height, 34);
   const leftStretched = stretchContrast(leftFlat, 0.008, 0.86);
@@ -1436,11 +1466,11 @@ async function buildKtpPasses(source) {
   const leftOtsu = applyOtsuThreshold(leftStretched, 2);
   const leftOtsuUrl = grayToCanvasDataUrl(leftOtsu, leftBlock.width, leftBlock.height);
 
-  // Pass 2B: 3 Strip Zoom 3.0x khusus pita angka NIK
+  // Pass 2B: 3 Strip Zoom 3.0x terisolasi khusus 16 digit NIK
   const nikZoomStrips = buildZoomedNikStrips(leftStretched, leftBlock.width, leftBlock.height);
 
-  // Pass 3: Value-Column Crop (lebar 0.48 agar bersih dari bingkai kanan)
-  const valCol = extractMaxRgbFromCard(0.225, 0.195, 0.48, 0.74, 1150, false, 24);
+  // Pass 3: Value-Column Crop
+  const valCol = extractMaxRgbFromCard(0.235, 0.195, 0.47, 0.74, 1150, false, 24);
   const valFlat = normalizeIlluminationFlatField(valCol.cleanGray, valCol.width, valCol.height, 30);
   const valStretched = stretchContrast(valFlat, 0.008, 0.86);
   const valueColumnUrl = grayToCanvasDataUrl(valStretched, valCol.width, valCol.height);
@@ -1457,11 +1487,6 @@ async function buildKtpPasses(source) {
     nikZoomStrips,
     valueColumnUrl,
     rotatedUrl,
-    nikGrayData: {
-      gray: leftStretched,
-      width: leftBlock.width,
-      height: leftBlock.height,
-    },
   };
 }
 
@@ -1574,161 +1599,6 @@ function extractPureDigitsFromToken(token) {
   return normalized.length / rawMeaningfulLen >= 0.65 ? normalized : '';
 }
 
-export function isValidIndonesianNIKStructure(nik16) {
-  if (!/^\d{16}$/.test(nik16)) return false;
-
-  const prov = parseInt(nik16.slice(0, 2), 10);
-  const kab = parseInt(nik16.slice(2, 4), 10);
-  const kec = parseInt(nik16.slice(4, 6), 10);
-  let day = parseInt(nik16.slice(6, 8), 10);
-  const month = parseInt(nik16.slice(8, 10), 10);
-  const seq = parseInt(nik16.slice(12, 16), 10);
-
-  if (day > 40) day -= 40;
-
-  if (!KNOWN_PROVINCE_CODES.has(prov)) return false;
-  const validKabKota = (kab >= 1 && kab <= 29) || (kab >= 71 && kab <= 79);
-  if (!validKabKota) return false;
-  if (kec < 1 || kec > 59 || seq < 1) return false;
-  if (month < 1 || month > 12 || day < 1 || day > 31) return false;
-
-  const maxDaysByMonth = [0, 31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
-  if (day > maxDaysByMonth[month]) return false;
-
-  return true;
-}
-
-export function isKnownIndonesianProvince(nik16) {
-  if (!/^\d{16}$/.test(nik16)) return false;
-  return KNOWN_PROVINCE_CODES.has(parseInt(nik16.slice(0, 2), 10));
-}
-
-function applyHeaderGuidedProvinceRepair(nik16, headerProvCode = '') {
-  if (!/^\d{16}$/.test(nik16) || !/^\d{2}$/.test(headerProvCode)) return nik16;
-  const currentProv = nik16.slice(0, 2);
-  if (currentProv === headerProvCode) return nik16;
-
-  const diffCount =
-    (currentProv[0] !== headerProvCode[0] ? 1 : 0) +
-    (currentProv[1] !== headerProvCode[1] ? 1 : 0);
-
-  if (diffCount === 1) {
-    const repaired = headerProvCode + nik16.slice(2);
-    if (isValidIndonesianNIKStructure(repaired)) {
-      return repaired;
-    }
-  }
-
-  return nik16;
-}
-
-function extractProvinceCodeFromHeader(rawText) {
-  for (const entry of PROVINCE_NAME_TO_CODE) {
-    if (entry.pattern.test(rawText)) {
-      return entry.code;
-    }
-  }
-  return '';
-}
-
-function buildExpectedNikDateParts(birthDate, gender) {
-  if (!birthDate) {
-    return { expectedDateCode: '', expectedMonthYear: '', expectedDayMod40: '' };
-  }
-  const parts = birthDate.split('-');
-  if (parts.length !== 3) {
-    return { expectedDateCode: '', expectedMonthYear: '', expectedDayMod40: '' };
-  }
-  const yy = parts[0].slice(2, 4);
-  const mm = parts[1];
-  let ddNum = parseInt(parts[2], 10);
-  if (isNaN(ddNum) || ddNum < 1 || ddNum > 31) {
-    return { expectedDateCode: '', expectedMonthYear: '', expectedDayMod40: '' };
-  }
-
-  const expectedDayMod40 = String(ddNum).padStart(2, '0');
-  const expectedMonthYear = `${mm}${yy}`;
-
-  if (gender === 'Perempuan' || gender === 'Laki-laki') {
-    const adjustedDay = gender === 'Perempuan' ? ddNum + 40 : ddNum;
-    return {
-      expectedDateCode: `${String(adjustedDay).padStart(2, '0')}${mm}${yy}`,
-      expectedMonthYear,
-      expectedDayMod40,
-    };
-  }
-
-  return {
-    expectedDateCode: '',
-    expectedMonthYear,
-    expectedDayMod40,
-  };
-}
-
-function scoreNikCandidate(
-  nik16,
-  headerProvCode,
-  expectedDateCode,
-  expectedMonthYear,
-  expectedDayMod40,
-  isExplicitLine
-) {
-  if (!/^\d{16}$/.test(nik16)) return -999;
-  let score = 0;
-  if (isValidIndonesianNIKStructure(nik16)) score += 100;
-  if (isKnownIndonesianProvince(nik16)) score += 45;
-  if (isExplicitLine) score += 30;
-  if (headerProvCode && nik16.slice(0, 2) === headerProvCode) score += 70;
-  if (expectedDateCode && nik16.slice(6, 12) === expectedDateCode) {
-    score += 75;
-  } else {
-    if (expectedMonthYear && nik16.slice(8, 12) === expectedMonthYear) score += 45;
-    if (expectedDayMod40) {
-      const dayVal = parseInt(nik16.slice(6, 8), 10);
-      const modDay = String(dayVal > 40 ? dayVal - 40 : dayVal).padStart(2, '0');
-      if (modDay === expectedDayMod40) score += 30;
-    }
-  }
-  if (isPlausibleKtpBirthYear2(parseInt(nik16.slice(10, 12), 10))) score += 15;
-  return score;
-}
-
-function extractBestNikFromDigitStream(
-  digitStream,
-  headerProvCode = '',
-  expectedDateCode = '',
-  expectedMonthYear = '',
-  expectedDayMod40 = '',
-  isExplicitLine = false
-) {
-  if (!digitStream || digitStream.length < 16) return { valid: '', fallback: '', score: -999 };
-  let bestValid = '';
-  let bestScore = -999;
-  let fallback = '';
-
-  for (let i = 0; i <= digitStream.length - 16; i++) {
-    const rawSub = digitStream.slice(i, i + 16);
-    const provRepaired = applyHeaderGuidedProvinceRepair(rawSub, headerProvCode);
-    const candidate = repairStructuralDigitConfusion(provRepaired, null);
-    const sc = scoreNikCandidate(
-      candidate,
-      headerProvCode,
-      expectedDateCode,
-      expectedMonthYear,
-      expectedDayMod40,
-      isExplicitLine
-    );
-
-    if (isValidIndonesianNIKStructure(candidate) && sc > bestScore) {
-      bestScore = sc;
-      bestValid = candidate;
-    }
-    if (!fallback) fallback = candidate;
-  }
-
-  return { valid: bestValid, fallback, score: bestScore };
-}
-
 function cleanKtpPunctuation(str) {
   return (str || '')
     .replace(/^['"‘’“”:;=\-—–.,|!€£¥$~©®°•·\s]+/, '')
@@ -1821,7 +1691,7 @@ function cleanAlphaField(str, enableNameDictionarySplit = false) {
 
 function containsKtpLabelWord(str) {
   const upper = (str || '').toUpperCase();
-  return /\b(?:NIK|NAMA|NARNA|SAMA|TEMPAT|TORMPAT|TAMPAT|LAHIR|LAHLR|TANGGAL|TGL|JENIS|KELAMIN|GOL|DARAH|ALAMAT|ALARNAT|AIAMAT|DESA|KECAMATAN|AGAMA|STATUS|PERKAWINAN|PEKERJAAN|KEWARGANEGARAAN|BERLAKU|SEUMUR|HIDUP|PROVINSI|KABUPATEN|KOTA|WNI)\b/.test(
+  return /\b(?:NIK|NAMA|NARNA|SAMA|TEMPAT|TORMPAT|TOMPAT|TAMPAT|LAHIR|LAHLR|LAHE|LAHER|LAHR|LHIR|TANGGAL|TGL|TGI|JENIS|KELAMIN|GOL|DARAH|ALAMAT|ALARNAT|AIAMAT|DESA|KECAMATAN|AGAMA|STATUS|PERKAWINAN|PEKERJAAN|KEWARGANEGARAAN|BERLAKU|SEUMUR|HIDUP|PROVINSI|KABUPATEN|KOTA|WNI)\b/.test(
     upper
   );
 }
@@ -1908,13 +1778,33 @@ function parseDateParts(dStr, mStr, yStr) {
   return '';
 }
 
+function cleanBirthPlaceValue(rawPlace) {
+  let s = (rawPlace || '').trim();
+  const sepIdx = Math.max(s.lastIndexOf(':'), s.lastIndexOf(';'));
+  if (sepIdx !== -1) {
+    s = s.slice(sepIdx + 1).trim();
+  }
+
+  s = s.replace(
+    /^.*?\b(?:T[eao]r?mp[ao]t|T[gq9][l1iI]\.?|T[ao]ngg[ao][l1]\.?|L[ao]?h[i1leEr]{1,3})\b\s*[:;=\-.|]*\s*/i,
+    ''
+  );
+
+  let cleaned = cleanAlphaField(s);
+  cleaned = cleaned
+    .replace(/^(?:T[EAO]R?MP[AO]T|MPAT|PAT|T[GQ9][LI]|TANGGAL|L[AO]?H[ILER]{1,3}|AHIR|AHE|HIR|HER)\b\s*/i, '')
+    .trim();
+
+  return cleaned;
+}
+
 function extractKtpBirthInfo(lines) {
   let ttlLineIdx = -1;
 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
     const m = line.match(
-      /(?:T[eo]mp[ao]t\s*[/\\|1lI]?\s*(?:T[gq9][l1iI]|T[ao]ngg[ao][l1])\s*L[ao]h[i1l]r|T[eo]mp[ao]t\s+L[ao]h[i1l]r|T[gq9][l1iI]\s*L[ao]h[i1l]r)\s*[:;=\-.]?\s*(.+)$/i
+      /(?:T[eao]r?mp[ao]t\s*[/\\|1lI.,\s-]*\s*(?:T[gq9][l1iI]\.?|T[ao]ngg[ao][l1]\.?)\s*L[ao]?h[i1leEr]{0,3}|T[eao]r?mp[ao]t\s+L[ao]?h[i1leEr]{0,3}|(?:T[gq9][l1iI]\.?|T[ao]ngg[ao][l1]\.?)\s*L[ao]?h[i1leEr]{0,3})\s*[:;=\-.|]*\s*(.+)$/i
     );
     if (!m) continue;
 
@@ -1926,17 +1816,17 @@ function extractKtpBirthInfo(lines) {
 
     if (dateMatch) {
       const rawPlace = val.slice(0, dateMatch.index);
-      const birthPlace = cleanAlphaField(rawPlace);
+      const birthPlace = cleanBirthPlaceValue(rawPlace);
       const birthDate = parseDateParts(dateMatch[1], dateMatch[2], dateMatch[3]);
-      if (birthPlace && !containsKtpLabelWord(birthPlace)) {
+      if (birthPlace && birthPlace.length >= 3 && !containsKtpLabelWord(birthPlace)) {
         return { birthPlace, birthDate, ttlLineIdx };
       }
     }
 
     const partialDateMatch = val.match(/[,;./]?\s*\d{2}\s*[-/.]\s*\d{2}/);
     const rawPlace = partialDateMatch ? val.slice(0, partialDateMatch.index) : val;
-    const birthPlace = cleanAlphaField(rawPlace);
-    if (birthPlace && !containsKtpLabelWord(birthPlace)) {
+    const birthPlace = cleanBirthPlaceValue(rawPlace);
+    if (birthPlace && birthPlace.length >= 3 && !containsKtpLabelWord(birthPlace)) {
       return { birthPlace, birthDate: '', ttlLineIdx };
     }
   }
@@ -1944,12 +1834,11 @@ function extractKtpBirthInfo(lines) {
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
     const pattern = line.match(
-      /([A-Za-z][A-Za-z\s.'-]{2,25})[,;./]\s*([0-3OolI]\d)\s*[-/. ]\s*([01OolI]\d)\s*[-/. ]\s*((?:19|20)[0-9OolI]{2})/
+      /([A-Za-z:;=\-.|/][A-Za-z\s:;=|.'/-]{2,45})[,;./]\s*([0-3OolI]\d)\s*[-/. ]\s*([01OolI]\d)\s*[-/. ]\s*((?:19|20)[0-9OolI]{2})/
     );
     if (!pattern) continue;
 
-    const placePart = pattern[1].replace(/^.*(?:LAHIR|LAHLR|TGL|TANGGAL|TEMPAT|TORMPAT)\s*[:;=\-.]?\s*/i, '');
-    const birthPlace = cleanAlphaField(placePart);
+    const birthPlace = cleanBirthPlaceValue(pattern[1]);
     const birthDate = parseDateParts(pattern[2], pattern[3], pattern[4]);
 
     if (birthPlace.length >= 3 && !containsKtpLabelWord(birthPlace)) {
@@ -1962,7 +1851,7 @@ function extractKtpBirthInfo(lines) {
 
 function stripTrailingFieldBleed(rawVal) {
   return (rawVal || '').replace(
-    /\s+(?:T[eo]mp[ao]t|T[gq9][l1iI]|L[ao]h[i1l]r|J[eo]n[i1l]s|K[eo]l[ao]m[i1l]n|A[l1I][ao][mn][ao]t|G[o0][l1I]\.?\s*D[ao]r[ao]h).*$/i,
+    /\s+(?:T[eao]r?mp[ao]t|T[gq9][l1iI]|L[ao]?h[i1leEr]{1,3}|J[eo]n[i1l]s|K[eo]l[ao]m[i1l]n|A[l1I][ao][mn][ao]t|G[o0][l1I]\.?\s*D[ao]r[ao]h).*$/i,
     ''
   );
 }
@@ -2499,7 +2388,6 @@ export async function extractTextFromImage(imageSource, mode = 'rekening', onPro
         nikZoomStrips,
         valueColumnUrl,
         rotatedUrl,
-        nikGrayData,
       } = await buildKtpPasses(imageSource);
 
       const best = {
@@ -2620,8 +2508,7 @@ export async function extractTextFromImage(imageSource, mode = 'rekening', onPro
         headerProvCode,
         finalDateParts.expectedDateCode || knownDateParts.expectedDateCode,
         finalDateParts.expectedMonthYear || knownDateParts.expectedMonthYear,
-        finalDateParts.expectedDayMod40 || knownDateParts.expectedDayMod40,
-        nikGrayData
+        finalDateParts.expectedDayMod40 || knownDateParts.expectedDayMod40
       );
 
       return best;
