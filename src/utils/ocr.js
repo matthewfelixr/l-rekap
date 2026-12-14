@@ -54,7 +54,6 @@ const PROVINCE_NAME_TO_CODE = [
 ];
 
 // Pemetaan Kabupaten / Kota Resmi Kemendagri ke 4 digit awal NIK (PPKK)
-// Catatan: Entri "KOTA ..." ditaruh lebih dulu agar tidak tertukar dengan "KABUPATEN ..."
 const KABUPATEN_KOTA_TO_CODE = [
   // 11 Aceh
   { pattern: /KOTA\s+BANDA\s*ACEH|BANDA\s*ACEH/i, code: '1171' },
@@ -462,7 +461,7 @@ const KABUPATEN_KOTA_TO_CODE = [
   { pattern: /KABUPATEN\s+SORONG|\bSORONG\b/i, code: '9601' },
 ];
 
-// Kamus kata nama baku Indonesia untuk pemisahan tepat pada token nama yang tergabung tanpa spasi
+// Kamus kata nama baku Indonesia untuk pemisahan & validasi nama asli
 const INDONESIAN_NAME_WORDS = new Set([
   'ABDUL', 'ABDULLAH', 'ABU', 'ACHMAD', 'ADAM', 'ADE', 'ADELIA', 'ADI', 'ADINDA', 'ADIT',
   'ADITYA', 'ADNAN', 'ADRIAN', 'ADRIANA', 'AFIF', 'AFIFAH', 'AFRIANI', 'AGUNG', 'AGUS',
@@ -533,8 +532,8 @@ const INDONESIAN_NAME_WORDS = new Set([
   'JULIANI', 'JULIANTO', 'JULIUS', 'JUMADI', 'JUMIATI', 'JUNAEDI', 'JUNAIDI', 'JUNI',
   'JUNIAR', 'JUNITA', 'JUSUF',
   'KADEK', 'KAMAL', 'KAMALUDIN', 'KAMILA', 'KARIM', 'KARINA', 'KARLINA', 'KARMILA',
-  'KARTIKA', 'KARTINI', 'KASIM', 'KASMIR', 'KEISHA', 'KEMAL', 'KENNY', 'KETUT', 'KEVIN',
-  'KHAERUL', 'KHAIRUL', 'KHAIRUNNISA', 'KHALID', 'KHARISMA', 'KHODIJAH', 'KHOLIL',
+  'KARTIKA', 'KARTINI', 'KASIM', 'KASMIR', 'KEISHA', 'KEMAL', 'KENNY', 'KENTUT', 'KETUT',
+  'KEVIN', 'KHAERUL', 'KHAIRUL', 'KHAIRUNNISA', 'KHALID', 'KHARISMA', 'KHODIJAH', 'KHOLIL',
   'KHUSNUL', 'KIKI', 'KIRANA', 'KOKO', 'KOMANG', 'KOMARIAH', 'KOMARUDIN', 'KOSASIH',
   'KRIS', 'KRISNA', 'KRISTIAN', 'KRISTINA', 'KURNIA', 'KURNIASIH', 'KURNIAWAN',
   'KURNIAWATI', 'KUSUMA', 'KUSUMAWARDANI', 'KUSWANTO',
@@ -559,16 +558,17 @@ const INDONESIAN_NAME_WORDS = new Set([
   'NABIL', 'NABILA', 'NABILAH', 'NADA', 'NADIA', 'NADINE', 'NADYA', 'NAFISAH', 'NAJWA',
   'NANA', 'NANANG', 'NANDA', 'NANDANG', 'NANI', 'NANIK', 'NASRUL', 'NASRULLAH', 'NASUTION',
   'NATALIA', 'NATASHA', 'NAUFAL', 'NAZWA', 'NELA', 'NELLY', 'NENENG', 'NENGSIH', 'NENI',
-  'NETI', 'NI', 'NIA', 'NICHOLAS', 'NICO', 'NIKEN', 'NIKMAH', 'NILA', 'NINA', 'NINGRUM',
-  'NINGSIH', 'NISA', 'NISRINA', 'NITA', 'NOER', 'NOOR', 'NORA', 'NOVA', 'NOVI', 'NOVIA',
-  'NOVIANA', 'NOVIANTI', 'NOVITA', 'NOVITASARI', 'NUGRAHA', 'NUGROHO', 'NUNUNG', 'NUR',
-  'NURAENI', 'NURAINI', 'NURDIN', 'NURFADILAH', 'NURHALIMAH', 'NURHALIZA', 'NURHASANAH',
-  'NURHAYATI', 'NURHIDAYAH', 'NURHIDAYAT', 'NURJANAH', 'NURLAELA', 'NURLAILA', 'NURMA',
-  'NURMALASARI', 'NURUL', 'NYOMAN',
+  'NETI', 'NGURAH', 'NI', 'NIA', 'NICHOLAS', 'NICO', 'NIKEN', 'NIKMAH', 'NILA', 'NINA',
+  'NINGRUM', 'NINGSIH', 'NISA', 'NISRINA', 'NITA', 'NOER', 'NOOR', 'NORA', 'NOVA', 'NOVI',
+  'NOVIA', 'NOVIANA', 'NOVIANTI', 'NOVITA', 'NOVITASARI', 'NUGRAHA', 'NUGROHO', 'NUNUNG',
+  'NUR', 'NURAENI', 'NURAINI', 'NURDIN', 'NURFADILAH', 'NURHALIMAH', 'NURHALIZA',
+  'NURHASANAH', 'NURHAYATI', 'NURHIDAYAH', 'NURHIDAYAT', 'NURJANAH', 'NURLAELA',
+  'NURLAILA', 'NURMA', 'NURMALASARI', 'NURUL', 'NYOMAN',
   'OCTAVIA', 'OCTAVIANI', 'OKTA', 'OKTAVIA', 'OKTAVIAN', 'OKTAVIANA', 'OKTAVIANI',
   'OKTAVIANUS', 'OLIVIA', 'OMAR', 'ONGKY', 'OSCAR', 'OTONG',
-  'PAMUNGKAS', 'PANDU', 'PANGESTU', 'PANJI', 'PARAMITA', 'PARDEDE', 'PATRICIA', 'PAUL',
-  'PAULUS', 'PEBRIANI', 'PERMATA', 'PERMATASARI', 'PETER', 'PETRUS', 'PIETER', 'PIPIT',
+  'PAIJEM', 'PAINO', 'PAMUNGKAS', 'PANDU', 'PANGESTU', 'PANJI', 'PARAMITA', 'PARDEDE',
+  'PARIYEM', 'PARMIN', 'PARTINI', 'PARWOTO', 'PATRICIA', 'PAUL', 'PAULUS', 'PEBRIANI',
+  'PERMATA', 'PERMATASARI', 'PETER', 'PETRUS', 'PIETER', 'PIPIT', 'PONIJAN', 'PONIRAH',
   'POPPY', 'PRABOWO', 'PRADANA', 'PRADIPTA', 'PRAMONO', 'PRAMUDYA', 'PRASETIA', 'PRASETIO',
   'PRASETYA', 'PRASETYAWAN', 'PRASETYO', 'PRATAMA', 'PRATIWI', 'PRAYOGA', 'PRAYOGI',
   'PRILIA', 'PRIMA', 'PRISCILLA', 'PUJA', 'PUJI', 'PUJIASTUTI', 'PUPUT', 'PURBA',
@@ -717,7 +717,6 @@ function unsharpMaskGray(gray, width, height, amount = 0.65) {
   return out;
 }
 
-// Dilasi tinta hitam 1px untuk menyambung garis tipis / cetak putus-putus pada KTP pudar
 function dilateBlack1px(binary, width, height) {
   const out = new Uint8ClampedArray(binary);
   for (let y = 1; y < height - 1; y++) {
@@ -964,12 +963,10 @@ function stretchContrast(gray, lowPct = 0.008, highPct = 0.86) {
   return out;
 }
 
-// Cari kotak presisi yang HANYA membungkus 16 digit NIK (di atas baris Nama & di kanan label "NIK :")
 function locateIsolatedNikDigitsBox(leftStretched, width, height) {
   if (!leftStretched || width < 400 || height < 200) return null;
 
   const sharp = unsharpMaskGray(leftStretched, width, height, 0.65);
-  // Pita NIK di e-KTP selalu berada di y = 11.5%..25.0% (baris Nama dimulai >= 25.5%)
   const yMin = Math.floor(height * 0.115);
   const yMax = Math.floor(height * 0.25);
   const xMin = Math.floor(width * 0.02);
@@ -1040,7 +1037,6 @@ function locateIsolatedNikDigitsBox(leftStretched, width, height) {
     clusters.push(cur);
 
     for (const [cx0, cx1, cRuns] of clusters) {
-      // Buang titik dua ':' jika menempel tipis di ujung kiri cluster digit
       let trimIdx = 0;
       while (trimIdx < cRuns.length - 1) {
         const [rx0, rx1] = cRuns[trimIdx];
@@ -1088,13 +1084,11 @@ function locateIsolatedNikDigitsBox(leftStretched, width, height) {
   return bestBox;
 }
 
-// Analisis topologi lubang & kuadran pada 16 slot digit untuk membedakan pasangan OCR-A (6 vs 5, 9 vs 8, 0 vs 8)
 function inspectOcrASlotTopology(binary, width, height, x0, x1, y0, y1) {
   const w = x1 - x0 + 1;
   const h = y1 - y0 + 1;
   if (w < 6 || h < 10) return null;
 
-  // Flood-fill dari tepi kotak digit untuk mencari piksel putih latar luar
   const visited = new Uint8Array(w * h);
   const queue = new Int32Array(w * h);
   let head = 0;
@@ -1129,7 +1123,6 @@ function inspectOcrASlotTopology(binary, width, height, x0, x1, y0, y1) {
     pushIfWhite(cx, cy + 1);
   }
 
-  // Hitung komponen lubang tertutup (piksel putih yang tidak terhubung ke tepi luar)
   const holes = [];
   for (let ly = 1; ly < h - 1; ly++) {
     for (let lx = 1; lx < w - 1; lx++) {
@@ -1179,7 +1172,6 @@ function inspectOcrASlotTopology(binary, width, height, x0, x1, y0, y1) {
     }
   }
 
-  // Hitung kepadatan tinta di kuadran kiri-bawah (y: 55%..85%, x: 0%..42%)
   const llX1 = Math.max(1, Math.floor(w * 0.42));
   const llY0 = Math.floor(h * 0.55);
   const llY1 = Math.min(h - 1, Math.floor(h * 0.85));
@@ -1199,7 +1191,6 @@ function inspectOcrASlotTopology(binary, width, height, x0, x1, y0, y1) {
 function refineNikWithSlotTopology(nik16, binary, width, height) {
   if (!/^\d{16}$/.test(nik16) || !binary || width < 140 || height < 14) return '';
 
-  // Cari batas vertikal ink baris digit
   let y0 = 0;
   let y1 = height - 1;
   while (y0 < height - 1) {
@@ -1217,7 +1208,6 @@ function refineNikWithSlotTopology(nik16, binary, width, height) {
   const bandH = y1 - y0 + 1;
   if (bandH < 12) return '';
 
-  // Segmentasi kolom per karakter berdasarkan proyeksi vertikal
   const minColInk = Math.max(2, Math.round(bandH * 0.16));
   const boxes = [];
   let sx = -1;
@@ -1235,7 +1225,6 @@ function refineNikWithSlotTopology(nik16, binary, width, height) {
   }
   if (sx !== -1 && width - sx >= 2) boxes.push([sx, width - 1]);
 
-  // Harus tepat 16 slot karakter yang terpisah bersih agar aman digunakan
   if (boxes.length !== 16) return '';
 
   const chars = nik16.split('');
@@ -1254,18 +1243,13 @@ function refineNikWithSlotTopology(nik16, binary, width, height) {
     const hasBottomHole = holes.some((hl) => hl.relCenterY > 0.52 && hl.relTop > 0.38);
     const hasFullHole = holes.some((hl) => hl.relTop < 0.35 && hl.relBottom > 0.65);
 
-    // 5 -> 6: Ada lubang di bagian bawah + batang vertikal kiri-bawah tebal
     if ((ch === '5' || ch === '8') && !hasTopHole && hasBottomHole && lowerLeftInk >= 0.22) {
       chars[i] = '6';
       changed = true;
-    }
-    // 8 -> 9: Hanya ada 1 lubang di bagian atas + kiri-bawah kosong melompong
-    else if (ch === '8' && holes.length === 1 && hasTopHole && !hasBottomHole && lowerLeftInk <= 0.09) {
+    } else if (ch === '8' && holes.length === 1 && hasTopHole && !hasBottomHole && lowerLeftInk <= 0.09) {
       chars[i] = '9';
       changed = true;
-    }
-    // 8 -> 0: Hanya ada 1 lubang penuh dari atas ke bawah
-    else if (ch === '8' && holes.length === 1 && hasFullHole) {
+    } else if (ch === '8' && holes.length === 1 && hasFullHole) {
       chars[i] = '0';
       changed = true;
     }
@@ -1274,7 +1258,6 @@ function refineNikWithSlotTopology(nik16, binary, width, height) {
   return changed ? chars.join('') : '';
 }
 
-// Bangun 4 strip zoom khusus 16 digit NIK (termasuk versi Anti-OCR-A Soft & Local Normalized)
 function buildZoomedNikStrips(leftStretched, width, height) {
   const detected = locateIsolatedNikDigitsBox(leftStretched, width, height);
   const box = detected || {
@@ -1295,14 +1278,10 @@ function buildZoomedNikStrips(leftStretched, width, height) {
     }
   }
 
-  // Strip 1: Sharp Grayscale untuk cetakan tipis
   const sharpGray = unsharpMaskGray(subGray, srcW, srcH, 0.65);
-  // Strip 2: Soft Anti-OCR-A Grayscale (melunakkan sudut tajam OCR-A agar terbaca seperti digit normal oleh LSTM)
   const softAntiOcrAGray = gaussianSmooth3x3(gaussianSmooth3x3(subGray, srcW, srcH), srcW, srcH);
-  // Strip 3: Equalized Local Illumination Otsu (menyamakan bagian kiri yang kena kilau flash & kanan yang teduh)
   const localNorm = normalizeIlluminationFlatField(subGray, srcW, srcH, Math.max(14, Math.round(srcH * 0.85)));
   const equalizedOtsu = applyOtsuThreshold(localNorm, -4);
-  // Strip 4: Dilated Otsu untuk garis tipis terputus
   const dilatedOtsu = dilateBlack1px(applyOtsuThreshold(sharpGray, -2), srcW, srcH);
 
   function renderStrip(buffer, scale) {
@@ -1396,8 +1375,6 @@ function hammingDistance(a, b) {
   return diff;
 }
 
-// Perbaiki 4 digit awal (PPKK) atau 2 digit awal (PP) menggunakan header Provinsi/Kabupaten/Kota
-// Hanya memperbaiki jika selisih 1 digit (agar KTP pindah domisili tidak tertimpa)
 function applyHeaderGuidedPrefixRepair(nik16, headerProvCode = '', headerKabCode = '') {
   if (!/^\d{16}$/.test(nik16)) return nik16;
 
@@ -1434,7 +1411,8 @@ function repairStructuralDigitConfusion(nik16) {
     '3': ['1', '8'],
     '1': ['3', '7', '4'],
     '7': ['1', '2'],
-    '8': ['6', '5', '3', '0'],
+    '8': ['6', '5', '3', '0', '4'],
+    '4': ['8', '1'],
     '0': ['8'],
     '9': ['8'],
   };
@@ -1540,13 +1518,13 @@ function scoreNikCandidate(
   }
 
   if (expectedDateCode && nik16.slice(6, 12) === expectedDateCode) {
-    score += 190;
+    score += 220;
   } else {
-    if (expectedMonthYear && nik16.slice(8, 12) === expectedMonthYear) score += 95;
+    if (expectedMonthYear && nik16.slice(8, 12) === expectedMonthYear) score += 110;
     if (expectedDayMod40) {
       const dayVal = parseInt(nik16.slice(6, 8), 10);
       const modDay = String(dayVal > 40 ? dayVal - 40 : dayVal).padStart(2, '0');
-      if (modDay === expectedDayMod40) score += 65;
+      if (modDay === expectedDayMod40) score += 75;
     }
   }
 
@@ -1623,7 +1601,6 @@ function resolveBestNik(
 
   const chars = baseline.split('');
 
-  // 1. Kunci 4 digit PPKK (atau 2 digit PP) jika selaras atau selisih 1 digit lookalike dengan header KTP
   if (/^\d{4}$/.test(headerKabCode) && hammingDistance(chars.slice(0, 4).join(''), headerKabCode) <= 1) {
     const testPrefix = headerKabCode + chars.slice(4).join('');
     if (isValidIndonesianNIKStructure(testPrefix)) {
@@ -1637,7 +1614,6 @@ function resolveBestNik(
     }
   }
 
-  // 2. Kunci 6 digit tanggal lahir (DDMMYY) secara langsung jika selisih <= 2 digit dengan Tempat/Tgl Lahir
   if (/^\d{6}$/.test(expectedDateCode) && hammingDistance(chars.slice(6, 12).join(''), expectedDateCode) <= 2) {
     const testWithDate = chars.slice(0, 6).join('') + expectedDateCode + chars.slice(12).join('');
     if (isValidIndonesianNIKStructure(testWithDate)) {
@@ -1650,7 +1626,6 @@ function resolveBestNik(
     }
   }
 
-  // 3. Voting berbobot untuk digit kecamatan (4-5) dan nomor urut (12-15)
   for (let k = 0; k < 16; k++) {
     if (k < 4 && /^\d{4}$/.test(headerKabCode) && chars.slice(0, 4).join('') === headerKabCode) continue;
     if (k >= 6 && k <= 11 && /^\d{6}$/.test(expectedDateCode) && chars.slice(6, 12).join('') === expectedDateCode) {
@@ -2125,13 +2100,19 @@ async function buildKtpPasses(source) {
   // Pass 2B: Strip Zoom khusus 16 digit NIK + matriks binar untuk analisis topologi
   const nikZoomData = buildZoomedNikStrips(leftStretched, leftBlock.width, leftBlock.height);
 
-  // Pass 3: Value-Column Crop
-  const valCol = extractMaxRgbFromCard(0.235, 0.195, 0.47, 0.74, 1150, false, 24);
+  // Pass 3: Value-Column Crop (kolom titik dua ':' sampai tepi foto)
+  const valCol = extractMaxRgbFromCard(0.24, 0.195, 0.465, 0.74, 1200, false, 28);
   const valFlat = normalizeIlluminationFlatField(valCol.cleanGray, valCol.width, valCol.height, 30);
   const valStretched = stretchContrast(valFlat, 0.008, 0.86);
   const valueColumnUrl = grayToCanvasDataUrl(valStretched, valCol.width, valCol.height);
 
-  // Pass 4: Rotasi 90 derajat
+  // Pass 3B: Crop Zoom khusus area Nama + Tempat/Tgl Lahir (y = 21%..43%) untuk nama pendek & TTL 2 baris
+  const identityBand = extractMaxRgbFromCard(0.02, 0.21, 0.69, 0.22, 1350, false, 20);
+  const idFlat = normalizeIlluminationFlatField(identityBand.cleanGray, identityBand.width, identityBand.height, 26);
+  const idStretched = stretchContrast(idFlat, 0.008, 0.86);
+  const identityBandUrl = grayToCanvasDataUrl(idStretched, identityBand.width, identityBand.height);
+
+  // Pass 4: Rotasi 90 derajat (hanya dipakai jika foto memang terbalik/vertikal)
   const rot = extractMaxRgbFromCard(0, 0, 1, 1, 1250, true, 0);
   const rotFlat = normalizeIlluminationFlatField(rot.cleanGray, rot.width, rot.height, 34);
   const rotStretched = stretchContrast(rotFlat, 0.01, 0.86);
@@ -2142,6 +2123,7 @@ async function buildKtpPasses(source) {
     leftOtsuUrl,
     nikZoomData,
     valueColumnUrl,
+    identityBandUrl,
     rotatedUrl,
   };
 }
@@ -2347,14 +2329,14 @@ function cleanAlphaField(str, enableNameDictionarySplit = false) {
 
 function containsKtpLabelWord(str) {
   const upper = (str || '').toUpperCase();
-  return /\b(?:NIK|NAMA|NARNA|SAMA|TEMPAT|TORMPAT|TOMPAT|TAMPAT|LAHIR|LAHLR|LAHE|LAHER|LAHR|LHIR|TANGGAL|TGL|TGI|JENIS|KELAMIN|GOL|DARAH|ALAMAT|ALARNAT|AIAMAT|DESA|KECAMATAN|AGAMA|KEPERCAYAAN|STATUS|PERKAWINAN|PEKERJAAN|KEWARGANEGARAAN|BERLAKU|SEUMUR|HIDUP|PROVINSI|KABUPATEN|KOTA|WNI)\b/.test(
+  return /\b(?:NIK|NAMA|NARNA|SAMA|TEMPAT|TORMPAT|TOMPAT|TAMPAT|TERNPA|TEMPA|TEMPAVTGL|TEMPAVTGI|LAHIR|LAHLR|LAHE|LAHER|LAHR|LHIR|TANGGAL|TGL|TGI|VTGL|VTGI|JENIS|KELAMIN|GOL|DARAH|ALAMAT|ALARNAT|AIAMAT|DESA|KECAMATAN|AGAMA|KEPERCAYAAN|STATUS|PERKAWINAN|PEKERJAAN|KEWARGANEGARAAN|BERLAKU|SEUMUR|HIDUP|PROVINSI|KABUPATEN|KOTA|WNI)\b/.test(
     upper
   );
 }
 
 function containsPlaceOrCityWord(str) {
   const upper = (str || '').toUpperCase();
-  return /\b(?:BALIKPAPAN|BATAM|KOTABATAM|SERASAN|JAKARTA|BANDUNG|SURABAYA|MEDAN|MAKASSAR|SEMARANG|PALEMBANG|PEKANBARU|DENPASAR|YOGYAKARTA|SOLO|SURAKARTA|MALANG|BOGOR|DEPOK|TANGERANG|BEKASI|PONTIANAK|SAMARINDA|BANJARMASIN|MANADO|PALU|KENDARI|AMBON|JAYAPURA|KUPANG|MATARAM|SERANG|CILEGON|TANGERANG\s*SELATAN|KEDIRI|LEBAK)\b/.test(
+  return /\b(?:BALIKPAPAN|BATAM|KOTABATAM|SERASAN|JAKARTA|BANDUNG|SURABAYA|MEDAN|MAKASSAR|SEMARANG|PALEMBANG|PEKANBARU|DENPASAR|YOGYAKARTA|SOLO|SURAKARTA|MALANG|BOGOR|DEPOK|TANGERANG|BEKASI|PONTIANAK|SAMARINDA|BANJARMASIN|MANADO|PALU|KENDARI|AMBON|JAYAPURA|KUPANG|MATARAM|SERANG|CILEGON|TANGERANG\s*SELATAN|KEDIRI|LEBAK|KARANGANYAR|KUNCIRAN|PINANG|NGADILUWIH|LEUWIDAMAR)\b/.test(
     upper
   );
 }
@@ -2368,9 +2350,39 @@ function containsNonNameWord(str) {
   );
 }
 
+// Deteksi pola huruf acak hasil OCR (seperti "JOUTTHOU IOOUJUUC") agar tidak pernah menang atas nama asli
+function isLikelyOcrGibberishName(name) {
+  const words = (name || '').split(/\s+/).filter(Boolean);
+  if (words.length === 0) return true;
+
+  let suspiciousWords = 0;
+  for (const w of words) {
+    const clean = w.replace(/[^A-Z]/g, '');
+    if (!clean) continue;
+    if (INDONESIAN_NAME_WORDS.has(clean)) continue;
+
+    // 3+ huruf vokal berturut-turut (seperti OUU, IOO, UJU) sangat jarang di nama Indonesia
+    if (/[AEIOU]{3,}/.test(clean)) return true;
+    // Gugus konsonan tidak wajar di bahasa Indonesia
+    if (/[BCDFGHJKLMNPQRSTVWXYZ]{4,}/.test(clean)) return true;
+    if (/(?:TT|JJ|QQ|VV|XX|ZZ|KK|PP|BB|GG|DD|FF|HH|MM|NN|RR|SS|WW){1}.*(?:TT|JJ|QQ|VV|XX|ZZ|KK|PP|BB|GG|DD|FF|HH|MM|NN|RR|SS|WW)/.test(clean)) {
+      return true;
+    }
+    if (/[QXZ]/.test(clean) && !/(?:ZAIN|ZAK|ZUL|RIZ|AZIZ|FAIZ|HAFIZ|NAZ|MUZ|IZZ|QOM|FIQ|RIFQ|SYAFIQ|TAUFIQ|HAQ)/.test(clean)) {
+      suspiciousWords++;
+    }
+    if (clean.length >= 6 && !INDONESIAN_NAME_WORDS.has(clean)) {
+      suspiciousWords += 0.5;
+    }
+  }
+
+  return suspiciousWords >= 1.5;
+}
+
 function scoreNameCandidate(name, authorityBonus = 0) {
   if (!name || name.length < 3 || name.length > 50) return -999;
   if (containsNonNameWord(name)) return -999;
+  if (isLikelyOcrGibberishName(name)) return -999;
 
   const words = name.split(/\s+/);
   if (words.length > 6) return -999;
@@ -2380,8 +2392,21 @@ function scoreNameCandidate(name, authorityBonus = 0) {
   if (words.length === 1 && name.length <= 3) return -999;
 
   let score = authorityBonus;
-  score += Math.min(name.length, 26);
-  if (words.length >= 2) score += 20;
+  score += Math.min(name.length, 24);
+  if (words.length >= 2) score += 16;
+
+  // Bonus besar jika kata-kata nama dikenali di kamus nama Indonesia (misalnya "KENTUT", "SAIDAN", "SULISTYONO")
+  let knownWords = 0;
+  for (const w of words) {
+    if (INDONESIAN_NAME_WORDS.has(w)) {
+      knownWords++;
+      score += 45;
+    }
+  }
+  if (words.length === 1 && knownWords === 1) {
+    score += 25;
+  }
+
   if (/[^A-Z\s.-]/.test(name)) score -= 30;
   if (name.includes('-')) score -= 10;
   return score;
@@ -2395,7 +2420,13 @@ function reconcileNameSpacingAcrossPasses(nameCandidates) {
       name: cleanAlphaField(c.name, true),
       score: c.score,
     }))
-    .filter((c) => c.name && !containsPlaceOrCityWord(c.name) && scoreNameCandidate(c.name, 100) >= 0);
+    .filter(
+      (c) =>
+        c.name &&
+        !containsPlaceOrCityWord(c.name) &&
+        !isLikelyOcrGibberishName(c.name) &&
+        scoreNameCandidate(c.name, 100) >= 0
+    );
 
   if (valid.length === 0) return '';
 
@@ -2412,7 +2443,7 @@ function reconcileNameSpacingAcrossPasses(nameCandidates) {
     for (const w of words) {
       if (w.length >= 2) q += 15;
       else q -= 25;
-      if (INDONESIAN_NAME_WORDS.has(w)) q += 20;
+      if (INDONESIAN_NAME_WORDS.has(w)) q += 25;
     }
     return q;
   }
@@ -2441,17 +2472,33 @@ function cleanBirthPlaceValue(rawPlace) {
     s = s.slice(sepIdx + 1).trim();
   }
 
+  // Hapus seluruh variasi label "Tempat/Tgl Lahir" yang menempel tanpa titik dua
   s = s.replace(
-    /^.*?\b(?:T[eao]r?mp[ao]t|T[gq9][l1iI]\.?|T[ao]ngg[ao][l1]\.?|L[ao]?h[i1leEr]{1,3})\b\s*[:;=\-.|]*\s*/i,
+    /^.*?\b(?:T[eao]r?mp[ao][tv]?\s*[/\\|1lI.,\s-]*\s*(?:T[gq9][l1iI]\.?|T[ao]ngg[ao][l1]\.?)?\s*L[ao]?h[i1leEr]{0,3}|T[eao]r?mp[ao][tv]|T[gq9][l1iI]\.?|T[ao]ngg[ao][l1]\.?|L[ao]?h[i1leEr]{1,3})\b\s*[:;=\-.|]*\s*/i,
     ''
   );
 
   let cleaned = cleanAlphaField(s);
   cleaned = cleaned
-    .replace(/^(?:T[EAO]R?MP[AO]T|MPAT|PAT|T[GQ9][LI]|TANGGAL|L[AO]?H[ILER]{1,3}|AHIR|AHE|HIR|HER)\b\s*/i, '')
+    .replace(
+      /^(?:T[EAO]R?MP[AO][TV]?|TEMPAVTGL|TEMPAVTGI|MPAT|PAT|VTGL|VTGI|T[GQ9][LI]|TANGGAL|L[AO]?H[ILER]{1,3}|AHIR|AHE|HIR|HER)\b\s*/i,
+      ''
+    )
+    .replace(
+      /^(?:T[EAO]R?MP[AO][TV]?|TEMPAVTGL|TEMPAVTGI|MPAT|PAT|VTGL|VTGI|T[GQ9][LI]|TANGGAL|L[AO]?H[ILER]{1,3}|AHIR|AHE|HIR|HER)\b\s*/i,
+      ''
+    )
     .trim();
 
   return cleaned;
+}
+
+function extractStandaloneDateFromLine(line) {
+  const m = (line || '').match(
+    /(?:^|[^0-9])([0-3OolI]\d)\s*[-/.=~—–_\s]+\s*([01OolI]\d)\s*[-/.=~—–_\s]+\s*((?:19|20)[0-9OolI]{2})(?:$|[^0-9])/
+  );
+  if (!m) return '';
+  return parseDateParts(m[1], m[2], m[3]);
 }
 
 function extractKtpBirthInfo(lines) {
@@ -2460,7 +2507,7 @@ function extractKtpBirthInfo(lines) {
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
     const m = line.match(
-      /(?:T[eao]r?mp[ao]t\s*[/\\|1lI.,\s-]*\s*(?:T[gq9][l1iI]\.?|T[ao]ngg[ao][l1]\.?)\s*L[ao]?h[i1leEr]{0,3}|T[eao]r?mp[ao]t\s+L[ao]?h[i1leEr]{0,3}|(?:T[gq9][l1iI]\.?|T[ao]ngg[ao][l1]\.?)\s*L[ao]?h[i1leEr]{0,3})\s*[:;=\-.|]*\s*(.+)$/i
+      /(?:T[eao]r?mp[ao][tv]?\s*[/\\|1lI.,\s-]*\s*(?:T[gq9][l1iI]\.?|T[ao]ngg[ao][l1]\.?)\s*L[ao]?h[i1leEr]{0,3}|T[eao]r?mp[ao][tv]\s+L[ao]?h[i1leEr]{0,3}|(?:T[gq9][l1iI]\.?|T[ao]ngg[ao][l1]\.?)\s*L[ao]?h[i1leEr]{0,3})\s*[:;=\-.|]*\s*(.*)$/i
     );
     if (!m) continue;
 
@@ -2479,11 +2526,23 @@ function extractKtpBirthInfo(lines) {
       }
     }
 
+    // Kasus 2 baris: Baris ini berisi "Tempat/Tgl Lahir : KARANGANYAR", baris berikutnya berisi "13-09-1988"
     const partialDateMatch = val.match(/[,;./]?\s*\d{2}\s*[-/.=~—–_]\s*\d{2}/);
     const rawPlace = partialDateMatch ? val.slice(0, partialDateMatch.index) : val;
     const birthPlace = cleanBirthPlaceValue(rawPlace);
+
+    let nextLineBirthDate = '';
+    for (let step = 1; step <= 2 && i + step < lines.length; step++) {
+      if (/Jenis\s*Kelamin|LAKI|PEREMPUAN|Alamat/i.test(lines[i + step])) break;
+      const foundDate = extractStandaloneDateFromLine(lines[i + step]);
+      if (foundDate) {
+        nextLineBirthDate = foundDate;
+        break;
+      }
+    }
+
     if (birthPlace && birthPlace.length >= 3 && !containsKtpLabelWord(birthPlace)) {
-      return { birthPlace, birthDate: '', ttlLineIdx };
+      return { birthPlace, birthDate: nextLineBirthDate, ttlLineIdx };
     }
   }
 
@@ -2502,12 +2561,23 @@ function extractKtpBirthInfo(lines) {
     }
   }
 
+  // Fallback Value-Column Crop: baris kota tepat di atas baris tanggal berdiri sendiri (13-09-1988)
+  for (let i = 1; i < lines.length; i++) {
+    if (/Berlaku|LAKI|PEREMPUAN/i.test(lines[i])) continue;
+    const foundDate = extractStandaloneDateFromLine(lines[i]);
+    if (!foundDate) continue;
+    const prevClean = cleanBirthPlaceValue(lines[i - 1]);
+    if (prevClean.length >= 3 && !containsKtpLabelWord(prevClean) && !/\d/.test(prevClean)) {
+      return { birthPlace: prevClean, birthDate: foundDate, ttlLineIdx: i - 1 };
+    }
+  }
+
   return { birthPlace: '', birthDate: '', ttlLineIdx };
 }
 
 function stripTrailingFieldBleed(rawVal) {
   return (rawVal || '').replace(
-    /\s+(?:T[eao]r?mp[ao]t|T[gq9][l1iI]|L[ao]?h[i1leEr]{1,3}|J[eo]n[i1l]s|K[eo]l[ao]m[i1l]n|A[l1I][ao][mn][ao]t|G[o0][l1I]\.?\s*D[ao]r[ao]h).*$/i,
+    /\s+(?:T[eao]r?mp[ao][tv]?|T[gq9][l1iI]|L[ao]?h[i1leEr]{1,3}|J[eo]n[i1l]s|K[eo]l[ao]m[i1l]n|A[l1I][ao][mn][ao]t|G[o0][l1I]\.?\s*D[ao]r[ao]h).*$/i,
     ''
   );
 }
@@ -2586,7 +2656,7 @@ function extractKtpName(lines, nikLineIdx, ttlLineIdx, isValueColumnCrop = false
   if (isValueColumnCrop) {
     if (ttlLineIdx > 0) {
       const candidate = cleanAlphaField(stripTrailingFieldBleed(lines[ttlLineIdx - 1]), true);
-      const sc = scoreNameCandidate(candidate, 115);
+      const sc = scoreNameCandidate(candidate, 125);
       if (sc > bestScore) {
         bestScore = sc;
         bestName = candidate;
@@ -2596,7 +2666,7 @@ function extractKtpName(lines, nikLineIdx, ttlLineIdx, isValueColumnCrop = false
       for (let i = 0; i < Math.min(2, lines.length); i++) {
         if (/\d{2}[-/.]\d{2}[-/.]\d{4}/.test(lines[i])) break;
         const candidate = cleanAlphaField(stripTrailingFieldBleed(lines[i]), true);
-        const sc = scoreNameCandidate(candidate, 95);
+        const sc = scoreNameCandidate(candidate, 105);
         if (sc > bestScore) {
           bestScore = sc;
           bestName = candidate;
@@ -2619,7 +2689,7 @@ function extractKtpName(lines, nikLineIdx, ttlLineIdx, isValueColumnCrop = false
     const colonSplit = rawLine.split(/[:;=]/);
     const valuePart = colonSplit.length >= 2 ? colonSplit.slice(1).join(' ') : rawLine;
     const candidate = cleanAlphaField(stripTrailingFieldBleed(valuePart), true);
-    const sc = scoreNameCandidate(candidate, 45);
+    const sc = scoreNameCandidate(candidate, 55);
     if (sc > bestScore) {
       bestScore = sc;
       bestName = candidate;
@@ -3049,6 +3119,7 @@ export async function extractTextFromImage(imageSource, mode = 'rekening', onPro
         leftOtsuUrl,
         nikZoomData,
         valueColumnUrl,
+        identityBandUrl,
         rotatedUrl,
       } = await buildKtpPasses(imageSource);
 
@@ -3070,16 +3141,16 @@ export async function extractTextFromImage(imageSource, mode = 'rekening', onPro
       const passes = [
         { name: 'Full Left Block', url: leftBlockUrl, psm: '6', whitelist: '', isValueCol: false },
         { name: 'Full Left Block (Otsu)', url: leftOtsuUrl, psm: '6', whitelist: '', isValueCol: false },
+        { name: 'Identity Zoom (Nama+TTL)', url: identityBandUrl, psm: '6', whitelist: '', isValueCol: false },
         { name: 'Value Column (Full Margin)', url: valueColumnUrl, psm: '6', whitelist: '', isValueCol: true },
         { name: 'Rotated 90deg', url: rotatedUrl, psm: '3', whitelist: '', isValueCol: false },
       ];
 
       for (const pass of passes) {
+        // Lewati Rotated 90deg jika pass normal sudah mendapatkan data utama (mencegah noise teks terbalik)
         if (
           pass.name === 'Rotated 90deg' &&
-          nameCandidates.length > 0 &&
-          best.birthDate &&
-          nikCandidates.length > 0
+          (nameCandidates.length > 0 || Boolean(best.birthDate) || nikCandidates.length > 0)
         ) {
           break;
         }
