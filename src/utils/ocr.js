@@ -269,7 +269,7 @@ function stretchContrast(gray, lowPct = 0.008, highPct = 0.80) {
 
 // Verifikasi profil piksel font OCR-A per slot digit untuk mencegah tertukarnya angka 1 dengan 3
 function refineNikWithOcrAProfile(nik16, otsuBinary, width, height, expectedDateCode = '') {
-  if (!/^\d{16}$/.test(nik16)) return nik16;
+  if (!/^\d{16}$/.test(nik16) || !otsuBinary || width < 40 || height < 14) return nik16;
 
   const rowInk = new Uint32Array(height);
   for (let y = 0; y < height; y++) {
@@ -291,7 +291,7 @@ function refineNikWithOcrAProfile(nik16, otsuBinary, width, height, expectedDate
   }
 
   const charH = yBottom - yTop + 1;
-  if (yTop === -1 || charH < 14 || charH > height * 0.85) return nik16;
+  if (yTop === -1 || charH < 12 || charH > height * 0.90) return nik16;
 
   const colInk = new Uint32Array(width);
   for (let x = 0; x < width; x++) {
@@ -340,7 +340,7 @@ function refineNikWithOcrAProfile(nik16, otsuBinary, width, height, expectedDate
   const totalSpan = xRight - xLeft + 1;
   const charW = totalSpan / 16;
 
-  if (charW < charH * 0.48 || charW > charH * 1.05) return nik16;
+  if (charW < charH * 0.45 || charW > charH * 1.15) return nik16;
 
   const chars = nik16.split('');
   for (let k = 0; k < 16; k++) {
@@ -357,7 +357,7 @@ function refineNikWithOcrAProfile(nik16, otsuBinary, width, height, expectedDate
 
     const cStart = sx + Math.floor(slotW * 0.34);
     const cEnd = sx + Math.ceil(slotW * 0.66);
-    const rStart = sx + Math.floor(slotW * 0.72);
+    const rStart = sx + Math.floor(slotW * 0.74);
     const rEnd = ex;
 
     let centerBlack = 0;
@@ -373,7 +373,7 @@ function refineNikWithOcrAProfile(nik16, otsuBinary, width, height, expectedDate
     let rightCurveTotal = 0;
     for (let y = yTop + Math.floor(charH * 0.18); y <= yBottom - Math.floor(charH * 0.18); y++) {
       const relY = (y - yTop) / charH;
-      if (relY >= 0.43 && relY <= 0.57) continue;
+      if (relY >= 0.42 && relY <= 0.58) continue;
       for (let x = rStart; x <= rEnd; x++) {
         rightCurveTotal++;
         if (otsuBinary[y * width + x] === 0) rightCurveBlack++;
@@ -383,7 +383,7 @@ function refineNikWithOcrAProfile(nik16, otsuBinary, width, height, expectedDate
     const centerRatio = centerTotal > 0 ? centerBlack / centerTotal : 0;
     const rightCurveRatio = rightCurveTotal > 0 ? rightCurveBlack / rightCurveTotal : 1;
 
-    if (centerRatio >= 0.46 && rightCurveRatio <= 0.14) {
+    if (centerRatio >= 0.40 && rightCurveRatio <= 0.18) {
       const candidate = chars.slice(0, k).concat(['1'], chars.slice(k + 1)).join('');
       if (isValidIndonesianNIKStructure(candidate)) {
         chars[k] = '1';
@@ -610,6 +610,102 @@ function detectKtpCardBounds(canvas) {
   };
 }
 
+// Isolasi tepat 1 baris pita 16 digit NIK memakai proyeksi tinta horizontal agar PSM 7 tidak gagal
+function buildIsolatedNikStrip(extractFn) {
+  const rawBand = extractFn(0.16, 0.11, 0.64, 0.21, 1200, false, 0);
+  const flat = normalizeIlluminationFlatField(rawBand.cleanGray, rawBand.width, rawBand.height, 26);
+  const stretched = stretchContrast(flat, 0.008, 0.78);
+  const otsu = applyOtsuThreshold(stretched);
+
+  const w = rawBand.width;
+  const h = rawBand.height;
+  const rowInk = new Uint32Array(h);
+  for (let y = 0; y < h; y++) {
+    let cnt = 0;
+    for (let x = 0; x < w; x++) {
+      if (otsu[y * w + x] === 0) cnt++;
+    }
+    rowInk[y] = cnt;
+  }
+
+  const minRowInk = Math.max(12, Math.round(w * 0.025));
+  const bands = [];
+  let startY = -1;
+  for (let y = 0; y < h; y++) {
+    if (rowInk[y] >= minRowInk) {
+      if (startY === -1) startY = y;
+    } else if (startY !== -1) {
+      if (y - startY >= 10) bands.push([startY, y - 1]);
+      startY = -1;
+    }
+  }
+  if (startY !== -1 && h - startY >= 10) bands.push([startY, h - 1]);
+
+  let y0 = 0;
+  let y1 = h - 1;
+  if (bands.length > 0) {
+    let bestBand = bands[0];
+    let bestScore = -1;
+    for (const [by0, by1] of bands) {
+      const bh = by1 - by0 + 1;
+      if (bh > h * 0.65) continue;
+      let xMin = w;
+      let xMax = 0;
+      for (let y = by0; y <= by1; y++) {
+        for (let x = 0; x < w; x++) {
+          if (otsu[y * w + x] === 0) {
+            if (x < xMin) xMin = x;
+            if (x > xMax) xMax = x;
+          }
+        }
+      }
+      const spanW = Math.max(0, xMax - xMin + 1);
+      const centerDist = Math.abs((by0 + by1) / 2 - h * 0.52);
+      const score = spanW - centerDist * 2.5;
+      if (score > bestScore) {
+        bestScore = score;
+        bestBand = [by0, by1];
+      }
+    }
+    const padY = Math.max(12, Math.round((bestBand[1] - bestBand[0] + 1) * 0.45));
+    y0 = Math.max(0, bestBand[0] - padY);
+    y1 = Math.min(h - 1, bestBand[1] + padY);
+  }
+
+  const padX = 24;
+  const outW = w + padX * 2;
+  const outH = Math.max(48, y1 - y0 + 1 + 16);
+
+  const cleanOut = new Uint8ClampedArray(outW * outH).fill(255);
+  const otsuOut = new Uint8ClampedArray(outW * outH).fill(255);
+  const rawGrayOut = new Uint8ClampedArray(outW * outH).fill(255);
+
+  const topOffset = Math.floor((outH - (y1 - y0 + 1)) / 2);
+  for (let y = y0; y <= y1; y++) {
+    const dy = topOffset + (y - y0);
+    for (let x = 0; x < w; x++) {
+      const dx = padX + x;
+      cleanOut[dy * outW + dx] = stretched[y * w + x];
+      otsuOut[dy * outW + dx] = otsu[y * w + x];
+      rawGrayOut[dy * outW + dx] = rawBand.cleanGray[y * w + x];
+    }
+  }
+
+  const smoothed = gaussianSmooth3x3(rawGrayOut, outW, outH);
+  const adaptiveOut = applyLocalAdaptiveThreshold(smoothed, outW, outH, 30, 8, false);
+
+  return {
+    nikCleanUrl: grayToCanvasDataUrl(cleanOut, outW, outH),
+    nikOtsuUrl: grayToCanvasDataUrl(otsuOut, outW, outH),
+    nikAdaptiveUrl: grayToCanvasDataUrl(adaptiveOut, outW, outH),
+    nikOtsuData: {
+      binary: otsuOut,
+      width: outW,
+      height: outH,
+    },
+  };
+}
+
 // Bangun variasi gambar terpisah per zona kartu e-KTP
 async function buildKtpPasses(source) {
   const img = await loadImageElement(source);
@@ -649,13 +745,13 @@ async function buildKtpPasses(source) {
   function extractMaxRgbFromCard(relX, relY, relW, relH, targetWidth, rotate90 = false, leftPadPx = 0) {
     const sx = Math.max(0, Math.round(card.x + card.w * relX));
     const sy = Math.max(0, Math.round(card.y + card.h * relY));
-    const sw = Math.min(alignedCanvas.width - sx, Math.round(card.w * relW));
-    const sh = Math.min(alignedCanvas.height - sy, Math.round(card.h * relH));
+    const sw = Math.max(20, Math.min(alignedCanvas.width - sx, Math.round(card.w * relW)));
+    const sh = Math.max(20, Math.min(alignedCanvas.height - sy, Math.round(card.h * relH)));
 
     const scale = targetWidth / (rotate90 ? sh : sw);
-    const contentW = rotate90 ? Math.round(sh * scale) : targetWidth;
+    const contentW = rotate90 ? Math.max(20, Math.round(sh * scale)) : targetWidth;
     const dstW = contentW + leftPadPx;
-    const dstH = rotate90 ? targetWidth : Math.round(sh * scale);
+    const dstH = rotate90 ? targetWidth : Math.max(20, Math.round(sh * scale));
 
     const canvas = document.createElement('canvas');
     canvas.width = dstW;
@@ -688,17 +784,9 @@ async function buildKtpPasses(source) {
   const valStretched = stretchContrast(valFlat, 0.008, 0.78);
   const valueColumnUrl = grayToCanvasDataUrl(valStretched, valCol.width, valCol.height);
 
-  // Pass 2, 3, 4: Pita 16 Digit NIK (x: 19%..76%, y: 12%..29%) dalam 3 mode kontras
-  const nikStrip = extractMaxRgbFromCard(0.19, 0.12, 0.57, 0.17, 1200, false, 16);
-  const nikFlat = normalizeIlluminationFlatField(nikStrip.cleanGray, nikStrip.width, nikStrip.height, 28);
-  const nikCleanStretched = stretchContrast(nikFlat, 0.008, 0.78);
-  const nikOtsuBinary = applyOtsuThreshold(nikCleanStretched);
-  const nikSmoothed = gaussianSmooth3x3(nikStrip.cleanGray, nikStrip.width, nikStrip.height);
-  const nikAdaptiveBinary = applyLocalAdaptiveThreshold(nikSmoothed, nikStrip.width, nikStrip.height, 30, 8, false);
-
-  const nikCleanUrl = grayToCanvasDataUrl(nikCleanStretched, nikStrip.width, nikStrip.height);
-  const nikOtsuUrl = grayToCanvasDataUrl(nikOtsuBinary, nikStrip.width, nikStrip.height);
-  const nikAdaptiveUrl = grayToCanvasDataUrl(nikAdaptiveBinary, nikStrip.width, nikStrip.height);
+  // Pass 2, 3, 4: Pita 16 Digit NIK terisolasi dalam 3 mode kontras
+  const { nikCleanUrl, nikOtsuUrl, nikAdaptiveUrl, nikOtsuData } =
+    buildIsolatedNikStrip(extractMaxRgbFromCard);
 
   // Pass 5: Blok Teks Kiri Lengkap (x: 1.5%..73%, y: 2%..95%) untuk header provinsi & label eksplisit
   const leftBlock = extractMaxRgbFromCard(0.015, 0.02, 0.715, 0.93, 1300, false, 12);
@@ -719,11 +807,7 @@ async function buildKtpPasses(source) {
     nikAdaptiveUrl,
     leftBlockUrl,
     rotatedUrl,
-    nikOtsuData: {
-      binary: nikOtsuBinary,
-      width: nikStrip.width,
-      height: nikStrip.height,
-    },
+    nikOtsuData,
   };
 }
 
@@ -816,7 +900,8 @@ function prepareImagesForOCR(dataUrl, mode = 'rekening') {
 }
 
 function normalizeTokenLookalikes(token) {
-  return token
+  return (token || '')
+    .replace(/[€£¥$%&*#@~^]/g, '')
     .replace(/[OoQqD]/g, '0')
     .replace(/[Iil|!]/g, '1')
     .replace(/[Zz]/g, '2')
@@ -824,6 +909,15 @@ function normalizeTokenLookalikes(token) {
     .replace(/[Ss]/g, '5')
     .replace(/[G]/g, '6')
     .replace(/[B]/g, '8');
+}
+
+function extractPureDigitsFromToken(token) {
+  const stripped = (token || '').replace(/[^A-Za-z0-9|!€£¥$%&*#@~^]/g, '');
+  if (!stripped) return '';
+  const normalized = normalizeTokenLookalikes(stripped).replace(/\D/g, '');
+  const rawMeaningfulLen = stripped.replace(/[^A-Za-z0-9]/g, '').length;
+  if (!rawMeaningfulLen) return '';
+  return normalized.length / rawMeaningfulLen >= 0.65 ? normalized : '';
 }
 
 export function isValidIndonesianNIKStructure(nik16) {
@@ -934,19 +1028,21 @@ function extractBestNikFromDigitStream(
 
 function cleanKtpPunctuation(str) {
   return (str || '')
-    .replace(/^['"‘’“”:;=\-.,|!l1\s]+/, '')
-    .replace(/['"‘’“”|!;:,.\-_~*+=<>[\]{}]+$/, '')
+    .replace(/^['"‘’“”:;=\-.,|!l1€£¥$~\s]+/, '')
+    .replace(/['"‘’“”|!;:,.\-_~*+=<>[\]{}€£¥$]+$/, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function stripNoiseChars(str) {
+  return (str || '')
+    .replace(/['"‘’“”|\\/=_~*+<>[\]{}:;€£¥$^`@#&%]/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
 }
 
 function cleanAlphaField(str) {
-  let cleaned = cleanKtpPunctuation(str)
-    .replace(/['"‘’“”|\\/=_~*+<>[\]{}:;]/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
-
-  // Buang awalan 1 huruf artefak + spasi (misal "t AHMAD MUKHLIS" atau "R SURIYATI")
+  let cleaned = stripNoiseChars(cleanKtpPunctuation(str));
   cleaned = cleaned.replace(/^[A-Za-z]\s+(?=[A-Za-z]{3,})/, '');
 
   const words = cleaned
@@ -966,7 +1062,9 @@ function cleanAlphaField(str) {
     })
     .filter((word) => {
       if (!word) return false;
-      if (/([A-Z])\1\1/i.test(word)) return false;
+      if (/([A-Za-z])\1\1/i.test(word)) return false;
+      const lettersOnly = word.replace(/[^A-Za-z]/g, '');
+      if (lettersOnly.length >= 6 && !/[AEIOUY]/i.test(lettersOnly)) return false;
       return true;
     });
 
@@ -1001,16 +1099,19 @@ function containsNonNameWord(str) {
 }
 
 function scoreNameCandidate(name, authorityBonus = 0) {
-  if (!name || name.length < 2 || name.length > 45) return -999;
+  if (!name || name.length < 3 || name.length > 50) return -999;
   if (containsNonNameWord(name)) return -999;
 
   const words = name.split(/\s+/);
-  if (words.length > 5) return -999;
+  if (words.length > 6) return -999;
   const singleLetters = words.filter((w) => w.length === 1).length;
   if (singleLetters >= 2) return -999;
 
+  if (words.length === 1 && name.length <= 3) return -999;
+
   let score = authorityBonus;
-  score += Math.min(name.length, 24);
+  score += Math.min(name.length, 26);
+  if (words.length >= 2) score += 20;
   if (/[^A-Z\s.-]/.test(name)) score -= 30;
   if (name.includes('-')) score -= 10;
   return score;
@@ -1085,63 +1186,6 @@ function extractKtpName(lines, nikLineIdx, ttlLineIdx, isValueColumnCrop = false
   let bestName = '';
   let bestScore = -999;
 
-  // Cari baris yang mengandung tanggal lahir DD-MM-YYYY atau koma + tanggal sebagai anchor paling andal
-  const dateLineIdx = lines.findIndex((l) =>
-    /(?:\d{2}\s*[-/.]\s*\d{2}\s*[-/.]\s*(?:19|20)\d{2}|[A-Za-z]{3,}\s*,\s*\d{1,2}\s*[-/.])/.test(l)
-  );
-
-  // 1. Baris tepat sebelum baris tanggal lahir (misal "t AHMAD MUKHLIS" di atas "| BALIKPAPAN, 11-09-1977")
-  if (dateLineIdx > 0) {
-    const beforeDateLine = lines[dateLineIdx - 1].trim();
-    const candidate = cleanAlphaField(beforeDateLine);
-    const sc = scoreNameCandidate(candidate, 190);
-    if (sc > bestScore) {
-      bestScore = sc;
-      bestName = candidate;
-    }
-  }
-
-  // 2. Baris yang diawali kutip/titik dua/pipe sebelum baris tanggal lahir (misal "' SURIYATI")
-  for (let i = 0; i < lines.length; i++) {
-    const rawLine = lines[i].trim();
-    if (!/^['"‘’“”:|]/.test(rawLine)) continue;
-    if (dateLineIdx > 0 && i >= dateLineIdx) continue;
-    const candidate = cleanAlphaField(rawLine);
-    const sc = scoreNameCandidate(candidate, 155);
-    if (sc > bestScore) {
-      bestScore = sc;
-      bestName = candidate;
-    }
-  }
-
-  if (bestName) {
-    return { name: bestName, score: bestScore };
-  }
-
-  if (isValueColumnCrop) {
-    if (ttlLineIdx > 0) {
-      const candidate = cleanAlphaField(lines[ttlLineIdx - 1]);
-      const sc = scoreNameCandidate(candidate, 120);
-      if (sc > bestScore) {
-        bestScore = sc;
-        bestName = candidate;
-      }
-    }
-    if (!bestName) {
-      for (let i = 0; i < Math.min(2, lines.length); i++) {
-        if (/\d{2}[-/.]\d{2}[-/.]\d{4}/.test(lines[i])) break;
-        const candidate = cleanAlphaField(lines[i]);
-        const sc = scoreNameCandidate(candidate, 100);
-        if (sc > bestScore) {
-          bestScore = sc;
-          bestName = candidate;
-        }
-      }
-    }
-    return { name: bestName, score: bestScore };
-  }
-
-  // 3. Baris berlabel "Nama" di baris yang sama
   for (const line of lines) {
     const m = line.match(
       /(?:^|[^A-Za-z])(?:N[aA][rnm]{1,2}[aA]|H[aA][rnm][aA]|N[aA]m[oae])(?:\s+Lengkap)?\s*([:;=\-.]?)\s*(.+)$/i
@@ -1155,14 +1199,70 @@ function extractKtpName(lines, nikLineIdx, ttlLineIdx, isValueColumnCrop = false
     }
 
     const candidate = cleanAlphaField(rawVal);
-    const sc = scoreNameCandidate(candidate, hasCleanSeparator ? 105 : 85);
+    const sc = scoreNameCandidate(candidate, hasCleanSeparator ? 210 : 175);
     if (sc > bestScore) {
       bestScore = sc;
       bestName = candidate;
     }
   }
 
-  // 4. Posisi relatif di sekitar TTL atau setelah NIK
+  if (bestName) {
+    return { name: bestName, score: bestScore };
+  }
+
+  const dateLineIdx = lines.findIndex((l) =>
+    /(?:\d{2}\s*[-/.]\s*\d{2}\s*[-/.]\s*(?:19|20)\d{2}|[A-Za-z]{3,}\s*,\s*\d{1,2}\s*[-/.])/.test(l)
+  );
+
+  for (let i = 0; i < lines.length; i++) {
+    const rawLine = lines[i].trim();
+    if (!/^['"‘’“”:|]/.test(rawLine)) continue;
+    if (dateLineIdx > 0 && i >= dateLineIdx) continue;
+    const candidate = cleanAlphaField(rawLine);
+    const sc = scoreNameCandidate(candidate, 145);
+    if (sc > bestScore) {
+      bestScore = sc;
+      bestName = candidate;
+    }
+  }
+
+  if (dateLineIdx > 0) {
+    const beforeDateLine = lines[dateLineIdx - 1].trim();
+    const candidate = cleanAlphaField(beforeDateLine);
+    const sc = scoreNameCandidate(candidate, 130);
+    if (sc > bestScore) {
+      bestScore = sc;
+      bestName = candidate;
+    }
+  }
+
+  if (bestName) {
+    return { name: bestName, score: bestScore };
+  }
+
+  if (isValueColumnCrop) {
+    if (ttlLineIdx > 0) {
+      const candidate = cleanAlphaField(lines[ttlLineIdx - 1]);
+      const sc = scoreNameCandidate(candidate, 115);
+      if (sc > bestScore) {
+        bestScore = sc;
+        bestName = candidate;
+      }
+    }
+    if (!bestName) {
+      for (let i = 0; i < Math.min(2, lines.length); i++) {
+        if (/\d{2}[-/.]\d{2}[-/.]\d{4}/.test(lines[i])) break;
+        const candidate = cleanAlphaField(lines[i]);
+        const sc = scoreNameCandidate(candidate, 95);
+        if (sc > bestScore) {
+          bestScore = sc;
+          bestName = candidate;
+        }
+      }
+    }
+    return { name: bestName, score: bestScore };
+  }
+
   const candidateIndices = [];
   if (ttlLineIdx > 0) candidateIndices.push(ttlLineIdx - 1);
   if (nikLineIdx >= 0 && nikLineIdx + 1 < lines.length && nikLineIdx + 1 !== ttlLineIdx) {
@@ -1194,6 +1294,21 @@ function extractKtpGender(lines) {
   return '';
 }
 
+// Bersihkan baris jalan tanpa merusak nomor rumah/blok dan normalkan awalan "JA"/"J1" -> "JL."
+function cleanStreetText(raw) {
+  let cleaned = stripNoiseChars(cleanKtpPunctuation(raw))
+    .replace(/^\s*\d{1,2}\s+(?=[A-Za-z]{2,})/, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toUpperCase();
+
+  // Normalisasi "JA PETOJO..." / "J1 PETOJO..." / "JL PETOJO..." menjadi "JL. PETOJO..."
+  cleaned = cleaned.replace(/^(?:JA|J[1LI]|JLN)\.?\s+/, 'JL. ');
+  // Rapikan nomor rumah yang menempel (misal "NO9" -> "NO. 9")
+  cleaned = cleaned.replace(/\bNO\.?\s*(\d+)\b/g, 'NO. $1');
+  return cleaned;
+}
+
 function extractKtpAddress(lines, isValueColumnCrop = false) {
   let alamatIdx = -1;
   let firstStreet = '';
@@ -1202,9 +1317,7 @@ function extractKtpAddress(lines, isValueColumnCrop = false) {
     const m = lines[i].match(/(?:^|[^A-Za-z])(?:A[l1I][ao][mn][ao]t|AIamat)\s*[:;=\-.]?\s*(.*)$/i);
     if (m) {
       alamatIdx = i;
-      firstStreet = cleanKtpPunctuation(m[1])
-        .replace(/[|\\/=_~*+<>[\]{}]/g, '')
-        .toUpperCase();
+      firstStreet = cleanStreetText(m[1]);
       break;
     }
   }
@@ -1213,9 +1326,7 @@ function extractKtpAddress(lines, isValueColumnCrop = false) {
     for (let i = 0; i < lines.length; i++) {
       if (/PEREMPUAN|WANITA|\bFEMALE\b|LAKI|\bMALE\b/i.test(lines[i]) && i + 1 < lines.length) {
         alamatIdx = i + 1;
-        firstStreet = cleanKtpPunctuation(lines[alamatIdx])
-          .replace(/[|\\/=_~*+<>[\]{}]/g, '')
-          .toUpperCase();
+        firstStreet = cleanStreetText(lines[alamatIdx]);
         break;
       }
     }
@@ -1240,15 +1351,18 @@ function extractKtpAddress(lines, isValueColumnCrop = false) {
       break;
     }
 
-    const rtMatch = line.match(/(?:^|[^A-Za-z])(?:RT\s*[/\\|1lI]?\s*RW|RTIRW)\s*[:;=\-.]?\s*(.+)$/i);
+    // Kunci baris RT/RW (termasuk salah baca "RITRW") agar tidak pernah bocor ke nama jalan
+    const rtMatch = line.match(/(?:^|[^A-Za-z])(?:RT\s*[/\\|1lI]?\s*RW|RITRW|RTIRW)\s*[:;=\-.]?\s*(.*)$/i);
     if (rtMatch) {
       const rawRt = normalizeTokenLookalikes(rtMatch[1]);
       const pair = rawRt.match(/(\d{1,3})\s*[/\\|1lI-]?\s*(\d{1,3})/);
       if (pair) {
         subParts.push(`RT/RW ${pair[1].padStart(3, '0')}/${pair[2].padStart(3, '0')}`);
       } else {
-        const cleanedRt = cleanKtpPunctuation(rtMatch[1]).toUpperCase();
-        if (cleanedRt) subParts.push(`RT/RW ${cleanedRt}`);
+        const cleanedRt = extractPureDigitsFromToken(rtMatch[1]);
+        if (cleanedRt && cleanedRt.length >= 2) {
+          subParts.push(`RT/RW ${cleanedRt}`);
+        }
       }
       continue;
     }
@@ -1262,7 +1376,7 @@ function extractKtpAddress(lines, isValueColumnCrop = false) {
     }
 
     const kelMatch = line.match(
-      /(?:^|[^A-Za-z])(?:Ke[l1I]\s*[/\\|1lI]?\s*Desa|Kelurahan|Desa)\s*[:;=\-.]?\s*(.+)$/i
+      /(?:^|[^A-Za-z])(?:Ke[l1I]\s*[/\\|1lI]?\s*Desa|KevDesa|KelDesa|Kelurahan|Desa)\s*[:;=\-.]?\s*(.+)$/i
     );
     if (kelMatch) {
       const kelVal = cleanAlphaField(kelMatch[1]);
@@ -1291,10 +1405,14 @@ function extractKtpAddress(lines, isValueColumnCrop = false) {
       }
     }
 
-    if (alamatIdx !== -1 && j === alamatIdx + 1 && subParts.length === 0 && !containsKtpLabelWord(line)) {
-      const cont = cleanKtpPunctuation(line)
-        .replace(/[|\\/=_~*+<>[\]{}]/g, '')
-        .toUpperCase();
+    if (
+      alamatIdx !== -1 &&
+      j === alamatIdx + 1 &&
+      subParts.length === 0 &&
+      !containsKtpLabelWord(line) &&
+      !/\bRT\b|\bRW\b/i.test(line)
+    ) {
+      const cont = cleanStreetText(line);
       if (cont.length >= 3) {
         streetParts.push(cont);
       }
@@ -1303,6 +1421,35 @@ function extractKtpAddress(lines, isValueColumnCrop = false) {
 
   const fullStreet = streetParts.join(' ').replace(/\s+/g, ' ').trim();
   return [fullStreet, ...subParts].filter(Boolean).join(', ');
+}
+
+// Pertahankan garis miring "/" pada pekerjaan (misal "PELAJAR/MAHASISWA") dan bersihkan artefak di pinggir
+function cleanOccupationValue(rawVal) {
+  let cleaned = cleanKtpPunctuation(rawVal)
+    .replace(/['"‘’“”|=_~*+<>[\]{}:;€£¥$^`@#&%]/g, ' ')
+    .replace(/\s*\/\s*/g, '/')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toUpperCase();
+
+  // Buang awalan 1 huruf + spasi atau 1 huruf konsonan artefak yang menempel di depan kata pekerjaan
+  cleaned = cleaned
+    .replace(/^[A-Z]\s+(?=[A-Z]{3,})/, '')
+    .replace(
+      /^[A-Z](?=(?:PELAJAR|MAHASISWA|KARYAWAN|WIRASWASTA|PEDAGANG|PETANI|BURUH|NELAYAN|MENGURUS|BELUM|TIDAK|PENSIUNAN|PEGAWAI|GURU|DOSEN|DOKTER|PERAWAT|BIDAN|SOPIR|TUKANG))/,
+      ''
+    );
+
+  // Buang token kode/angka/noise pendek (1-2 karakter) yang menempel di ujung kanan
+  cleaned = cleaned.replace(/\s+(?:[A-Z0-9]{1,2}|[0-9]+[A-Z]*)\s*$/, '').trim();
+
+  // Bersihkan tiap segmen yang dipisahkan "/" tanpa menghilangkan "/"
+  const parts = cleaned
+    .split('/')
+    .map((seg) => cleanAlphaField(seg))
+    .filter(Boolean);
+
+  return parts.join('/');
 }
 
 function extractKtpOccupation(lines) {
@@ -1317,7 +1464,7 @@ function extractKtpOccupation(lines) {
     const m = line.match(/(?:^|[^A-Za-z])P[eo]k[eo]rj[ao]{1,2}n\s*[:;=\-.]?\s*(.+)$/i);
     if (!m) continue;
 
-    const val = cleanAlphaField(m[1]);
+    const val = cleanOccupationValue(m[1]);
     if (val.length >= 3 && !containsKtpLabelWord(val)) {
       return val;
     }
@@ -1328,7 +1475,7 @@ function extractKtpOccupation(lines) {
     if (nextLine && !/Kewarganegaraan|WNI|WNA|Berlaku/i.test(nextLine)) {
       const colonSplit = nextLine.split(/[:;=]/);
       const rawVal = colonSplit.length >= 2 ? colonSplit.slice(1).join(' ') : nextLine;
-      const val = cleanAlphaField(rawVal);
+      const val = cleanOccupationValue(rawVal);
       if (val.length >= 3 && !containsKtpLabelWord(val)) {
         return val;
       }
@@ -1364,14 +1511,7 @@ function parseKtpFieldsFromText(
 
     const afterLabel = labelMatch[1].replace(/^[lIi|!1]\s+/, '');
     const tokens = afterLabel.trim().split(/\s+/);
-    const digitTokens = tokens
-      .map((t) => {
-        const clean = t.replace(/[^A-Za-z0-9|!]/g, '');
-        if (!clean) return '';
-        const norm = normalizeTokenLookalikes(clean).replace(/\D/g, '');
-        return norm.length / clean.length >= 0.6 ? norm : '';
-      })
-      .filter(Boolean);
+    const digitTokens = tokens.map(extractPureDigitsFromToken).filter(Boolean);
 
     const joined = digitTokens.join('');
     const { valid, fallback, score } = extractBestNikFromDigitStream(
@@ -1396,13 +1536,8 @@ function parseKtpFieldsFromText(
     const line = lines[idx];
     const tokens = line.trim().split(/\s+/);
     const digitTokens = tokens
-      .map((t) => {
-        const clean = t.replace(/[^A-Za-z0-9|!]/g, '');
-        if (!clean) return '';
-        const norm = normalizeTokenLookalikes(clean).replace(/\D/g, '');
-        return norm.length >= 3 && norm.length / clean.length >= 0.65 ? norm : '';
-      })
-      .filter(Boolean);
+      .map(extractPureDigitsFromToken)
+      .filter((d) => d.length >= 3);
 
     const joined = digitTokens.join('');
     const { valid, fallback, score } = extractBestNikFromDigitStream(
@@ -1526,13 +1661,7 @@ function parseRekeningFromText(rawText) {
     const tokens = line.trim().split(/\s+/);
 
     for (const rawToken of tokens) {
-      const stripped = rawToken.replace(/[^A-Za-z0-9|!]/g, '');
-      if (stripped.length < 10) continue;
-
-      const digitCount = (stripped.match(/\d/g) || []).length;
-      if (digitCount / stripped.length < 0.7) continue;
-
-      const normalized = normalizeTokenLookalikes(stripped).replace(/\D/g, '');
+      const normalized = extractPureDigitsFromToken(rawToken);
       if (normalized.length < 10) continue;
 
       const fixed = cleanAndFixAccountCandidate(normalized);
@@ -1553,14 +1682,10 @@ function parseRekeningFromText(rawText) {
       const filteredTokens = line
         .trim()
         .split(/\s+/)
-        .filter((t) => {
-          const clean = t.replace(/[^A-Za-z0-9]/g, '');
-          if (!clean) return false;
-          const d = (clean.match(/\d/g) || []).length;
-          return d >= 2 && d / clean.length >= 0.6;
-        });
+        .map(extractPureDigitsFromToken)
+        .filter((d) => d.length >= 2);
 
-      const joined = normalizeTokenLookalikes(filteredTokens.join('')).replace(/\D/g, '');
+      const joined = filteredTokens.join('');
       if (joined.length >= 10) {
         const fixed = cleanAndFixAccountCandidate(joined);
         if (fixed.length === 13 && (fixed.startsWith('1') || fixed.startsWith('0'))) {
@@ -1632,7 +1757,7 @@ export async function extractTextFromImage(imageSource, mode = 'rekening', onPro
           pass.name === 'Rotated 90deg' &&
           best.customerName &&
           best.birthDate &&
-          nikStripResults.length > 0
+          (nikStripResults.length > 0 || fallbackNikResults.length > 0)
         ) {
           break;
         }
@@ -1663,7 +1788,7 @@ export async function extractTextFromImage(imageSource, mode = 'rekening', onPro
           knownDateCode = parsed.expectedDateCode;
         }
 
-        if (parsed.nik) {
+        if (parsed.nik && /^\d{16}$/.test(parsed.nik)) {
           if (pass.digitsOnly) {
             nikStripResults.push(parsed.nik);
           } else {
@@ -1695,8 +1820,8 @@ export async function extractTextFromImage(imageSource, mode = 'rekening', onPro
       }
 
       if (best.customerName) {
-        best.customerName = best.customerName.replace(/^[A-Z]\s+(?=[A-Z]{3,})/, '').trim();
-        if (containsPlaceOrCityWord(best.customerName)) {
+        best.customerName = cleanAlphaField(best.customerName);
+        if (containsPlaceOrCityWord(best.customerName) || scoreNameCandidate(best.customerName, 100) < 0) {
           best.customerName = '';
         }
       }
