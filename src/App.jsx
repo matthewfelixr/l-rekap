@@ -37,7 +37,7 @@ import {
   getAllAcquisitions,
   deleteAcquisition
 } from './db/storage';
-import { extractTextFromImage, isValidIndonesianNIKStructure } from './utils/ocr';
+import { extractTextFromImage, isValidIndonesianNIKStructure, cropKtpCardImage } from './utils/ocr';
 import { exportLivinBulkExcel, exportMerchantData } from './utils/exporter';
 
 const DEFAULT_PRODUCTS = [
@@ -336,8 +336,9 @@ export default function App() {
       setIsScanningKtp(true);
       setKtpScanStatus(null);
       try {
+        const croppedKtpBlob = await cropKtpCardImage(file);
         const [compressed, ktpResult] = await Promise.all([
-          compressImage(file),
+          compressImage(croppedKtpBlob),
           extractTextFromImage(file, 'ktp'), // OCR uses original photo, not compressed archive.
         ]);
         if (token !== ktpScanToken.current) return;
@@ -988,7 +989,7 @@ export default function App() {
               <input
                 type="text"
                 value={customerName}
-                    disabled={isScanningKtp}
+                disabled={isScanningKtp}
                 onChange={(e) => setCustomerName(e.target.value)}
                 placeholder={idType === 'KTP' ? 'Sesuai KTP' : 'Sesuai Paspor'}
                 className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm font-semibold uppercase text-slate-900 focus:outline-none focus:border-blue-600"
@@ -1148,7 +1149,7 @@ export default function App() {
                     </label>
                     <select
                       value={gender}
-                    disabled={isScanningKtp}
+                      disabled={isScanningKtp}
                       onChange={(e) => setGender(e.target.value)}
                       className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-xs font-semibold text-slate-800"
                     >
@@ -1165,7 +1166,7 @@ export default function App() {
                     <input
                       type="date"
                       value={birthDate}
-                    disabled={isScanningKtp}
+                      disabled={isScanningKtp}
                       onChange={(e) => setBirthDate(e.target.value)}
                       className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-semibold text-slate-800"
                     />
