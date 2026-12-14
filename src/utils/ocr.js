@@ -1,6 +1,6 @@
 import { createWorker } from 'tesseract.js';
 
-// 38 Kode Provinsi Resmi Kemendagri / Dukcapil (digunakan sebagai bobot prioritas, bukan pemblokir)
+// 38 Kode Provinsi Resmi Kemendagri / Dukcapil
 const KNOWN_PROVINCE_CODES = new Set([
   11, 12, 13, 14, 15, 16, 17, 18, 19, 21,
   31, 32, 33, 34, 35, 36,
@@ -53,7 +53,7 @@ const PROVINCE_NAME_TO_CODE = [
   { pattern: /\bPAPUA\b/i, code: '91' },
 ];
 
-// Daftar baku pekerjaan e-KTP Dukcapil agar noise kanan tidak ikut terbawa
+// Daftar baku pekerjaan e-KTP Dukcapil
 const STANDARD_KTP_OCCUPATIONS = [
   { pattern: /PELAJAR\s*[/\\|1lI-]?\s*MAHASISWA/i, label: 'PELAJAR/MAHASISWA' },
   { pattern: /BELUM\s*[/\\|1lI-]?\s*TIDAK\s*BEKERJA/i, label: 'BELUM/TIDAK BEKERJA' },
@@ -121,7 +121,7 @@ function gaussianSmooth3x3(gray, width, height) {
   return out;
 }
 
-// Normalisasi pencahayaan lokal (Flat-Field) agar bayangan redup & area terang menjadi putih seragam
+// Normalisasi pencahayaan lokal (Flat-Field)
 function normalizeIlluminationFlatField(grayArray, width, height, radius = 32) {
   const integral = new Float64Array((width + 1) * (height + 1));
   for (let y = 0; y < height; y++) {
@@ -155,8 +155,8 @@ function normalizeIlluminationFlatField(grayArray, width, height, radius = 32) {
   return output;
 }
 
-// Binarisasi global otomatis Otsu dengan bias aman agar batang tipis angka "1" tidak tergerus
-function applyOtsuThreshold(grayArray, bias = 6) {
+// Binarisasi global otomatis Otsu dengan bias aman agar batang tipis angka "1" tidak putus
+function applyOtsuThreshold(grayArray, bias = 8) {
   const hist = new Uint32Array(256);
   for (let i = 0; i < grayArray.length; i++) {
     hist[grayArray[i]]++;
@@ -188,7 +188,7 @@ function applyOtsuThreshold(grayArray, bias = 6) {
     }
   }
 
-  const adjustedThreshold = Math.min(235, Math.max(40, threshold + bias));
+  const adjustedThreshold = Math.min(238, Math.max(40, threshold + bias));
   const out = new Uint8ClampedArray(total);
   for (let i = 0; i < total; i++) {
     out[i] = grayArray[i] < adjustedThreshold ? 0 : 255;
@@ -271,7 +271,7 @@ function normalizeLocalBackground(grayArray, width, height, radius = 28) {
   return output;
 }
 
-function stretchContrast(gray, lowPct = 0.008, highPct = 0.85) {
+function stretchContrast(gray, lowPct = 0.008, highPct = 0.86) {
   const hist = new Uint32Array(256);
   for (let i = 0; i < gray.length; i++) {
     hist[gray[i]]++;
@@ -310,11 +310,11 @@ function stretchContrast(gray, lowPct = 0.008, highPct = 0.85) {
   return out;
 }
 
-// Bangun crop zoom 2.5x khusus pita angka NIK dari leftStretched
+// Bangun crop zoom 2.4x khusus pita angka NIK dari leftStretched
 function buildZoomedNikStrip(leftStretched, width, height) {
-  const y0 = Math.floor(height * 0.12);
-  const y1 = Math.floor(height * 0.28);
-  const x0 = Math.floor(width * 0.22);
+  const y0 = Math.floor(height * 0.11);
+  const y1 = Math.floor(height * 0.29);
+  const x0 = Math.floor(width * 0.21);
   const x1 = width - 4;
   const srcW = x1 - x0;
   const srcH = y1 - y0;
@@ -357,7 +357,7 @@ function analyzeOcrAOneVsThree(leftOtsuData) {
   const { binary, width, height } = leftOtsuData;
   if (width < 400 || height < 200) return null;
 
-  const yScanStart = Math.floor(height * 0.11);
+  const yScanStart = Math.floor(height * 0.10);
   const yScanEnd = Math.floor(height * 0.30);
   const xScanStart = Math.floor(width * 0.18);
   const xScanEnd = width - 2;
@@ -461,7 +461,6 @@ function analyzeOcrAOneVsThree(leftOtsuData) {
     }
   }
 
-  // Hitung klasifikasi '1' | '3' | null untuk setiap slot 0..15
   return digitBoxes.map(([sx, ex]) => {
     const slotW = ex - sx + 1;
     if (slotW < 6) return null;
@@ -508,15 +507,12 @@ function analyzeOcrAOneVsThree(leftOtsuData) {
     const rightDensity = rightRows / totalRows;
     const leftDensity = leftRows / totalRows;
 
-    // Jika sisi kiri padat (> 0.35), ini digit bulat/kotak (0, 4, 5, 6, 8, 9), bukan 1 atau 3
     if (leftDensity > 0.35) return null;
 
-    // OCR-A "1": batang tengah vertikal solid, sisi kanan atas & bawah kosong
     if (centerDensity >= 0.55 && centerDensity >= rightDensity + 0.15 && rightDensity <= 0.36) {
       return '1';
     }
 
-    // OCR-A "3": dinding kanan atas+bawah padat, tengah vertikal berongga
     if (rightDensity >= 0.55 && centerDensity <= 0.45) {
       return '3';
     }
@@ -535,7 +531,6 @@ function resolveBestNik(nikCandidates, headerProvCode = '', expectedDateCode = '
   const structuredList = validList.filter((n) => isValidIndonesianNIKStructure(n));
   const pool = structuredList.length > 0 ? structuredList : validList;
 
-  // Urutkan kandidat terbaik sebagai baseline
   pool.sort(
     (a, b) =>
       scoreNikCandidate(b, headerProvCode, expectedDateCode, true) -
@@ -546,13 +541,11 @@ function resolveBestNik(nikCandidates, headerProvCode = '', expectedDateCode = '
 
   const chars = baseline.split('');
   for (let k = 0; k < 16; k++) {
-    // 1. Kunci digit provinsi jika header terbaca jelas
     if (k < 2 && /^\d{2}$/.test(headerProvCode)) {
       chars[k] = headerProvCode[k];
       continue;
     }
 
-    // 2. Kunci digit tanggal lahir jika TTL + Jenis Kelamin terbaca jelas
     if (
       k >= 6 &&
       k <= 11 &&
@@ -563,7 +556,6 @@ function resolveBestNik(nikCandidates, headerProvCode = '', expectedDateCode = '
       continue;
     }
 
-    // Kumpulkan semua kandidat digit di posisi ke-k dari seluruh pass
     const votes = new Map();
     for (const cand of pool) {
       const ch = cand[k];
@@ -573,7 +565,6 @@ function resolveBestNik(nikCandidates, headerProvCode = '', expectedDateCode = '
     const hint = Array.isArray(slotHints) ? slotHints[k] : null;
     const involvesOneOrThree = votes.has('1') || votes.has('3');
 
-    // Jika ada konflik antar-pass pada 1 vs 3 ATAU kandidat terbaca '3' padahal profil piksel adalah '1'
     if (involvesOneOrThree && (hint === '1' || hint === '3')) {
       const candidate = chars.slice(0, k).concat([hint], chars.slice(k + 1)).join('');
       if (isValidIndonesianNIKStructure(candidate)) {
@@ -582,7 +573,6 @@ function resolveBestNik(nikCandidates, headerProvCode = '', expectedDateCode = '
       }
     }
 
-    // Voting mayoritas antar-pass
     let bestChar = chars[k];
     let bestVotes = -1;
     for (const [ch, cnt] of votes.entries()) {
@@ -677,7 +667,7 @@ function detectKtpSkewAngle(sourceCanvas) {
         integral[(y2 + 1) * (dw + 1) + (x2 + 1)] -
         integral[y1 * (dw + 1) + (x2 + 1)] -
         integral[(y2 + 1) * (dw + 1) + x1] +
-        integral[y1 * (width + 1) + x1];
+        integral[y1 * (dw + 1) + x1];
       const diff = sum / count - gray[y * dw + x];
       ink[y * dw + x] = diff > 10 ? diff : 0;
     }
@@ -889,29 +879,29 @@ async function buildKtpPasses(source) {
     return { cleanGray, width: dstW, height: dstH };
   }
 
-  // Pass 1: Blok Teks Kiri Lengkap (x: 1%..74%, y: 1.5%..96%)
+  // Pass 1: Blok Teks Kiri Lengkap
   const leftBlock = extractMaxRgbFromCard(0.01, 0.015, 0.73, 0.945, 1300, false, 16);
   const leftFlat = normalizeIlluminationFlatField(leftBlock.cleanGray, leftBlock.width, leftBlock.height, 34);
-  const leftStretched = stretchContrast(leftFlat, 0.008, 0.85);
+  const leftStretched = stretchContrast(leftFlat, 0.008, 0.86);
   const leftBlockUrl = grayToCanvasDataUrl(leftStretched, leftBlock.width, leftBlock.height);
 
-  // Pass 2: Blok Teks Kiri Binarisasi Otsu Crisp (dengan bias +6 agar garis vertikal "1" tetap utuh)
-  const leftOtsu = applyOtsuThreshold(leftStretched, 6);
+  // Pass 2: Blok Teks Kiri Binarisasi Otsu Crisp
+  const leftOtsu = applyOtsuThreshold(leftStretched, 8);
   const leftOtsuUrl = grayToCanvasDataUrl(leftOtsu, leftBlock.width, leftBlock.height);
 
-  // Pass 2B: Zoom khusus pita angka NIK (2.4x) untuk pembacaan single-line PSM 7
+  // Pass 2B: Zoom khusus pita angka NIK (2.4x)
   const nikZoomUrl = buildZoomedNikStrip(leftStretched, leftBlock.width, leftBlock.height);
 
-  // Pass 3: Value-Column Crop (x: 23%..73%, y: 22%..93%)
+  // Pass 3: Value-Column Crop
   const valCol = extractMaxRgbFromCard(0.23, 0.22, 0.50, 0.71, 1100, false, 24);
   const valFlat = normalizeIlluminationFlatField(valCol.cleanGray, valCol.width, valCol.height, 30);
-  const valStretched = stretchContrast(valFlat, 0.008, 0.85);
+  const valStretched = stretchContrast(valFlat, 0.008, 0.86);
   const valueColumnUrl = grayToCanvasDataUrl(valStretched, valCol.width, valCol.height);
 
-  // Pass 4: Rotasi 90 derajat (hanya jika foto KTP diambil menyamping 90°)
+  // Pass 4: Rotasi 90 derajat
   const rot = extractMaxRgbFromCard(0, 0, 1, 1, 1250, true, 0);
   const rotFlat = normalizeIlluminationFlatField(rot.cleanGray, rot.width, rot.height, 34);
-  const rotStretched = stretchContrast(rotFlat, 0.01, 0.85);
+  const rotStretched = stretchContrast(rotFlat, 0.01, 0.86);
   const rotatedUrl = grayToCanvasDataUrl(rotStretched, rot.width, rot.height);
 
   return {
@@ -1880,7 +1870,6 @@ export async function extractTextFromImage(imageSource, mode = 'rekening', onPro
         }
       }
 
-      // Pass khusus Zoom Baris NIK (PSM 7 single line, whitelist angka) untuk memecahkan konflik 1 vs 3
       if (nikZoomUrl) {
         try {
           await worker.setParameters({
