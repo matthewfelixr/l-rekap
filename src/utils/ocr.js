@@ -53,6 +53,48 @@ const PROVINCE_NAME_TO_CODE = [
   { pattern: /\bPAPUA\b/i, code: '91' },
 ];
 
+// Daftar baku pekerjaan e-KTP Dukcapil agar noise kanan tidak ikut terbawa
+const STANDARD_KTP_OCCUPATIONS = [
+  { pattern: /PELAJAR\s*[/\\|1lI-]?\s*MAHASISWA/i, label: 'PELAJAR/MAHASISWA' },
+  { pattern: /BELUM\s*[/\\|1lI-]?\s*TIDAK\s*BEKERJA/i, label: 'BELUM/TIDAK BEKERJA' },
+  { pattern: /MENGURUS\s*RUMAH\s*TANGGA/i, label: 'MENGURUS RUMAH TANGGA' },
+  { pattern: /KARYAWAN\s*SWASTA/i, label: 'KARYAWAN SWASTA' },
+  { pattern: /KARYAWAN\s*BUMN/i, label: 'KARYAWAN BUMN' },
+  { pattern: /KARYAWAN\s*BUMD/i, label: 'KARYAWAN BUMD' },
+  { pattern: /KARYAWAN\s*HONORER/i, label: 'KARYAWAN HONORER' },
+  { pattern: /PEGAWAI\s*NEGERI\s*SIPIL|\bPNS\b/i, label: 'PEGAWAI NEGERI SIPIL' },
+  { pattern: /TENTARA\s*NASIONAL\s*INDONESIA|\bTNI\b/i, label: 'TENTARA NASIONAL INDONESIA' },
+  { pattern: /KEPOLISIAN\s*RI|\bPOLRI\b/i, label: 'KEPOLISIAN RI' },
+  { pattern: /BURUH\s*HARIAN\s*LEPAS/i, label: 'BURUH HARIAN LEPAS' },
+  { pattern: /BURUH\s*TANI\s*[/\\|1lI-]?\s*PERKEBUNAN/i, label: 'BURUH TANI/PERKEBUNAN' },
+  { pattern: /PETANI\s*[/\\|1lI-]?\s*PEKEBUN/i, label: 'PETANI/PEKEBUN' },
+  { pattern: /NELAYAN\s*[/\\|1lI-]?\s*PERIKANAN/i, label: 'NELAYAN/PERIKANAN' },
+  { pattern: /WIRASWASTA/i, label: 'WIRASWASTA' },
+  { pattern: /PEDAGANG/i, label: 'PEDAGANG' },
+  { pattern: /PENSIUNAN/i, label: 'PENSIUNAN' },
+  { pattern: /\bGURU\b/i, label: 'GURU' },
+  { pattern: /\bDOSEN\b/i, label: 'DOSEN' },
+  { pattern: /\bDOKTER\b/i, label: 'DOKTER' },
+  { pattern: /\bPERAWAT\b/i, label: 'PERAWAT' },
+  { pattern: /\bBIDAN\b/i, label: 'BIDAN' },
+  { pattern: /\bAPOTEKER\b/i, label: 'APOTEKER' },
+  { pattern: /\bSOPIR\b/i, label: 'SOPIR' },
+  { pattern: /\bMEKANIK\b/i, label: 'MEKANIK' },
+  { pattern: /TUKANG\s*JAHIT/i, label: 'TUKANG JAHIT' },
+  { pattern: /TUKANG\s*KAYU/i, label: 'TUKANG KAYU' },
+  { pattern: /TUKANG\s*BATU/i, label: 'TUKANG BATU' },
+  { pattern: /TUKANG\s*LAS/i, label: 'TUKANG LAS/PANDAI BESI' },
+  { pattern: /\bPENDETA\b/i, label: 'PENDETA' },
+  { pattern: /\bUSTADZ\b/i, label: 'USTADZ/MUBALIGH' },
+  { pattern: /\bSENIMAN\b/i, label: 'SENIMAN' },
+  { pattern: /\bWARTAWAN\b/i, label: 'WARTAWAN' },
+  { pattern: /\bAKUNTAN\b/i, label: 'AKUNTAN' },
+  { pattern: /\bKONSULTAN\b/i, label: 'KONSULTAN' },
+  { pattern: /\bARSITEK\b/i, label: 'ARSITEK' },
+  { pattern: /\bNOTARIS\b/i, label: 'NOTARIS' },
+  { pattern: /\bPENGACARA\b/i, label: 'PENGACARA' },
+];
+
 function gaussianSmooth3x3(gray, width, height) {
   const out = new Uint8ClampedArray(gray.length);
   for (let y = 0; y < height; y++) {
@@ -113,7 +155,7 @@ function normalizeIlluminationFlatField(grayArray, width, height, radius = 32) {
   return output;
 }
 
-// Binarisasi global otomatis Otsu untuk pita angka NIK yang tajam tanpa garis gelombang
+// Binarisasi global otomatis Otsu untuk kontras tajam pada teks dan angka
 function applyOtsuThreshold(grayArray) {
   const hist = new Uint32Array(256);
   for (let i = 0; i < grayArray.length; i++) {
@@ -267,80 +309,129 @@ function stretchContrast(gray, lowPct = 0.008, highPct = 0.80) {
   return out;
 }
 
-// Verifikasi profil piksel font OCR-A per slot digit untuk mencegah tertukarnya angka 1 dengan 3
-function refineNikWithOcrAProfile(nik16, otsuBinary, width, height, expectedDateCode = '') {
-  if (!/^\d{16}$/.test(nik16) || !otsuBinary || width < 40 || height < 14) return nik16;
+// Verifikasi profil piksel font OCR-A (batang vertikal tengah vs lengkungan kanan) untuk koreksi "3" -> "1"
+function refineNikWithLeftBlockOcrA(nik16, leftOtsuData, expectedDateCode = '') {
+  if (!/^\d{16}$/.test(nik16) || !leftOtsuData?.binary) return nik16;
+  const { binary, width, height } = leftOtsuData;
+  if (width < 400 || height < 200) return nik16;
+
+  // Zona vertikal baris NIK pada Full Left Block (y: 11%..30%, x: 18%..99%)
+  const yScanStart = Math.floor(height * 0.11);
+  const yScanEnd = Math.floor(height * 0.30);
+  const xScanStart = Math.floor(width * 0.18);
+  const xScanEnd = width - 2;
 
   const rowInk = new Uint32Array(height);
-  for (let y = 0; y < height; y++) {
+  for (let y = yScanStart; y <= yScanEnd; y++) {
     let cnt = 0;
-    for (let x = 0; x < width; x++) {
-      if (otsuBinary[y * width + x] === 0) cnt++;
+    for (let x = xScanStart; x <= xScanEnd; x++) {
+      if (binary[y * width + x] === 0) cnt++;
     }
     rowInk[y] = cnt;
   }
 
-  const minRowInk = Math.max(8, Math.round(width * 0.03));
-  let yTop = -1;
-  let yBottom = -1;
-  for (let y = 0; y < height; y++) {
+  const minRowInk = Math.max(25, Math.round((xScanEnd - xScanStart) * 0.08));
+  const bands = [];
+  let startY = -1;
+  for (let y = yScanStart; y <= yScanEnd; y++) {
     if (rowInk[y] >= minRowInk) {
-      if (yTop === -1) yTop = y;
-      yBottom = y;
+      if (startY === -1) startY = y;
+    } else if (startY !== -1) {
+      if (y - startY >= 14) bands.push([startY, y - 1]);
+      startY = -1;
+    }
+  }
+  if (startY !== -1 && yScanEnd - startY >= 14) bands.push([startY, yScanEnd]);
+  if (bands.length === 0) return nik16;
+
+  // Pilih pita horizontal dengan bentang terlebar (baris 16 digit NIK)
+  let bestBand = bands[0];
+  let bestSpan = -1;
+  for (const [by0, by1] of bands) {
+    let lx = xScanEnd;
+    let rx = xScanStart;
+    for (let y = by0; y <= by1; y++) {
+      for (let x = xScanStart; x <= xScanEnd; x++) {
+        if (binary[y * width + x] === 0) {
+          if (x < lx) lx = x;
+          if (x > rx) rx = x;
+        }
+      }
+    }
+    const span = rx - lx;
+    if (span > bestSpan) {
+      bestSpan = span;
+      bestBand = [by0, by1];
     }
   }
 
+  const [yTop, yBottom] = bestBand;
   const charH = yBottom - yTop + 1;
-  if (yTop === -1 || charH < 12 || charH > height * 0.90) return nik16;
+  if (charH < 14 || charH > 85) return nik16;
 
+  // Abaikan garis horizontal guilloche tipis (1-2 px) dengan mensyaratkan tinta vertikal >= 22% tinggi huruf
+  const minColInk = Math.max(4, Math.round(charH * 0.22));
   const colInk = new Uint32Array(width);
-  for (let x = 0; x < width; x++) {
+  for (let x = xScanStart; x <= xScanEnd; x++) {
     let cnt = 0;
     for (let y = yTop; y <= yBottom; y++) {
-      if (otsuBinary[y * width + x] === 0) cnt++;
+      if (binary[y * width + x] === 0) cnt++;
     }
-    colInk[x] = cnt;
+    colInk[x] = cnt >= minColInk ? cnt : 0;
   }
 
   const runs = [];
-  let runStart = -1;
-  for (let x = 0; x < width; x++) {
-    if (colInk[x] >= 2) {
-      if (runStart === -1) runStart = x;
-    } else if (runStart !== -1) {
-      runs.push([runStart, x - 1]);
-      runStart = -1;
+  let rStart = -1;
+  for (let x = xScanStart; x <= xScanEnd; x++) {
+    if (colInk[x] > 0) {
+      if (rStart === -1) rStart = x;
+    } else if (rStart !== -1) {
+      runs.push([rStart, x - 1]);
+      rStart = -1;
     }
   }
-  if (runStart !== -1) runs.push([runStart, width - 1]);
+  if (rStart !== -1) runs.push([rStart, xScanEnd]);
   if (runs.length === 0) return nik16;
 
-  const clusters = [];
-  let cur = [...runs[0]];
-  for (let i = 1; i < runs.length; i++) {
-    const gap = runs[i][0] - cur[1];
-    if (gap <= charH * 1.15) {
-      cur[1] = runs[i][1];
-    } else {
-      clusters.push(cur);
-      cur = [...runs[i]];
+  // Bangun kotak 16 digit dari ujung kanan baris NIK (aman dari tanda titik dua ":" di kiri)
+  let digitBoxes = [];
+  const validDigitRuns = runs.filter(([a, b]) => b - a + 1 >= 4 && b - a + 1 <= charH * 1.15);
+
+  if (validDigitRuns.length >= 16) {
+    digitBoxes = validDigitRuns.slice(-16);
+  } else {
+    // Gabungkan run berdekatan menjadi blok 16 digit (pisah jika jarak > 0.75 * charH seperti celah setelah ":")
+    const clusters = [];
+    let cur = [...runs[0]];
+    for (let i = 1; i < runs.length; i++) {
+      if (runs[i][0] - cur[1] <= charH * 0.75) {
+        cur[1] = runs[i][1];
+      } else {
+        clusters.push(cur);
+        cur = [...runs[i]];
+      }
+    }
+    clusters.push(cur);
+
+    let bestCluster = clusters[clusters.length - 1];
+    for (const c of clusters) {
+      if (c[1] - c[0] > bestCluster[1] - bestCluster[0]) {
+        bestCluster = c;
+      }
+    }
+
+    const [xLeft, xRight] = bestCluster;
+    const span = xRight - xLeft + 1;
+    const slotW = span / 16;
+    if (slotW < charH * 0.42 || slotW > charH * 1.15) return nik16;
+
+    for (let k = 0; k < 16; k++) {
+      digitBoxes.push([
+        Math.round(xLeft + k * slotW),
+        Math.min(width - 1, Math.round(xLeft + (k + 1) * slotW)),
+      ]);
     }
   }
-  clusters.push(cur);
-
-  let bestCluster = clusters[0];
-  for (const c of clusters) {
-    if (c[1] - c[0] > bestCluster[1] - bestCluster[0]) {
-      bestCluster = c;
-    }
-  }
-
-  const xLeft = bestCluster[0];
-  const xRight = bestCluster[1];
-  const totalSpan = xRight - xLeft + 1;
-  const charW = totalSpan / 16;
-
-  if (charW < charH * 0.45 || charW > charH * 1.15) return nik16;
 
   const chars = nik16.split('');
   for (let k = 0; k < 16; k++) {
@@ -350,40 +441,51 @@ function refineNikWithOcrAProfile(nik16, otsuBinary, width, height, expectedDate
 
     if (chars[k] !== '3') continue;
 
-    const sx = Math.round(xLeft + k * charW);
-    const ex = Math.min(width - 1, Math.round(xLeft + (k + 1) * charW));
+    const [sx, ex] = digitBoxes[k];
     const slotW = ex - sx + 1;
     if (slotW < 6) continue;
 
-    const cStart = sx + Math.floor(slotW * 0.34);
-    const cEnd = sx + Math.ceil(slotW * 0.66);
-    const rStart = sx + Math.floor(slotW * 0.74);
+    // Bandingkan kepadatan batang vertikal tengah (36%..64%) vs sisi lengkung kanan (72%..96%)
+    // pada zona atas (20%..44%) dan bawah (56%..80%)
+    const cStart = sx + Math.floor(slotW * 0.36);
+    const cEnd = sx + Math.ceil(slotW * 0.64);
+    const rStart = sx + Math.floor(slotW * 0.72);
     const rEnd = ex;
 
-    let centerBlack = 0;
-    let centerTotal = 0;
-    for (let y = yTop + Math.floor(charH * 0.12); y <= yBottom - Math.floor(charH * 0.12); y++) {
-      for (let x = cStart; x <= cEnd; x++) {
-        centerTotal++;
-        if (otsuBinary[y * width + x] === 0) centerBlack++;
-      }
-    }
+    let centerRows = 0;
+    let rightRows = 0;
+    let totalRows = 0;
 
-    let rightCurveBlack = 0;
-    let rightCurveTotal = 0;
-    for (let y = yTop + Math.floor(charH * 0.18); y <= yBottom - Math.floor(charH * 0.18); y++) {
+    for (let y = yTop + Math.floor(charH * 0.20); y <= yBottom - Math.floor(charH * 0.20); y++) {
       const relY = (y - yTop) / charH;
-      if (relY >= 0.42 && relY <= 0.58) continue;
-      for (let x = rStart; x <= rEnd; x++) {
-        rightCurveTotal++;
-        if (otsuBinary[y * width + x] === 0) rightCurveBlack++;
+      if (relY >= 0.44 && relY <= 0.56) continue;
+      totalRows++;
+
+      let hasCenter = false;
+      for (let x = cStart; x <= cEnd; x++) {
+        if (binary[y * width + x] === 0) {
+          hasCenter = true;
+          break;
+        }
       }
+      if (hasCenter) centerRows++;
+
+      let hasRight = false;
+      for (let x = rStart; x <= rEnd; x++) {
+        if (binary[y * width + x] === 0) {
+          hasRight = true;
+          break;
+        }
+      }
+      if (hasRight) rightRows++;
     }
 
-    const centerRatio = centerTotal > 0 ? centerBlack / centerTotal : 0;
-    const rightCurveRatio = rightCurveTotal > 0 ? rightCurveBlack / rightCurveTotal : 1;
+    if (totalRows === 0) continue;
+    const centerDensity = centerRows / totalRows;
+    const rightDensity = rightRows / totalRows;
 
-    if (centerRatio >= 0.40 && rightCurveRatio <= 0.18) {
+    // OCR-A "1": batang tengah dominan dibanding sisi kanan (kebalikan dari "3" yang berongga di tengah)
+    if (centerDensity >= 0.62 && centerDensity > rightDensity + 0.14) {
       const candidate = chars.slice(0, k).concat(['1'], chars.slice(k + 1)).join('');
       if (isValidIndonesianNIKStructure(candidate)) {
         chars[k] = '1';
@@ -610,103 +712,7 @@ function detectKtpCardBounds(canvas) {
   };
 }
 
-// Isolasi tepat 1 baris pita 16 digit NIK memakai proyeksi tinta horizontal agar PSM 7 tidak gagal
-function buildIsolatedNikStrip(extractFn) {
-  const rawBand = extractFn(0.16, 0.11, 0.64, 0.21, 1200, false, 0);
-  const flat = normalizeIlluminationFlatField(rawBand.cleanGray, rawBand.width, rawBand.height, 26);
-  const stretched = stretchContrast(flat, 0.008, 0.78);
-  const otsu = applyOtsuThreshold(stretched);
-
-  const w = rawBand.width;
-  const h = rawBand.height;
-  const rowInk = new Uint32Array(h);
-  for (let y = 0; y < h; y++) {
-    let cnt = 0;
-    for (let x = 0; x < w; x++) {
-      if (otsu[y * w + x] === 0) cnt++;
-    }
-    rowInk[y] = cnt;
-  }
-
-  const minRowInk = Math.max(12, Math.round(w * 0.025));
-  const bands = [];
-  let startY = -1;
-  for (let y = 0; y < h; y++) {
-    if (rowInk[y] >= minRowInk) {
-      if (startY === -1) startY = y;
-    } else if (startY !== -1) {
-      if (y - startY >= 10) bands.push([startY, y - 1]);
-      startY = -1;
-    }
-  }
-  if (startY !== -1 && h - startY >= 10) bands.push([startY, h - 1]);
-
-  let y0 = 0;
-  let y1 = h - 1;
-  if (bands.length > 0) {
-    let bestBand = bands[0];
-    let bestScore = -1;
-    for (const [by0, by1] of bands) {
-      const bh = by1 - by0 + 1;
-      if (bh > h * 0.65) continue;
-      let xMin = w;
-      let xMax = 0;
-      for (let y = by0; y <= by1; y++) {
-        for (let x = 0; x < w; x++) {
-          if (otsu[y * w + x] === 0) {
-            if (x < xMin) xMin = x;
-            if (x > xMax) xMax = x;
-          }
-        }
-      }
-      const spanW = Math.max(0, xMax - xMin + 1);
-      const centerDist = Math.abs((by0 + by1) / 2 - h * 0.52);
-      const score = spanW - centerDist * 2.5;
-      if (score > bestScore) {
-        bestScore = score;
-        bestBand = [by0, by1];
-      }
-    }
-    const padY = Math.max(12, Math.round((bestBand[1] - bestBand[0] + 1) * 0.45));
-    y0 = Math.max(0, bestBand[0] - padY);
-    y1 = Math.min(h - 1, bestBand[1] + padY);
-  }
-
-  const padX = 24;
-  const outW = w + padX * 2;
-  const outH = Math.max(48, y1 - y0 + 1 + 16);
-
-  const cleanOut = new Uint8ClampedArray(outW * outH).fill(255);
-  const otsuOut = new Uint8ClampedArray(outW * outH).fill(255);
-  const rawGrayOut = new Uint8ClampedArray(outW * outH).fill(255);
-
-  const topOffset = Math.floor((outH - (y1 - y0 + 1)) / 2);
-  for (let y = y0; y <= y1; y++) {
-    const dy = topOffset + (y - y0);
-    for (let x = 0; x < w; x++) {
-      const dx = padX + x;
-      cleanOut[dy * outW + dx] = stretched[y * w + x];
-      otsuOut[dy * outW + dx] = otsu[y * w + x];
-      rawGrayOut[dy * outW + dx] = rawBand.cleanGray[y * w + x];
-    }
-  }
-
-  const smoothed = gaussianSmooth3x3(rawGrayOut, outW, outH);
-  const adaptiveOut = applyLocalAdaptiveThreshold(smoothed, outW, outH, 30, 8, false);
-
-  return {
-    nikCleanUrl: grayToCanvasDataUrl(cleanOut, outW, outH),
-    nikOtsuUrl: grayToCanvasDataUrl(otsuOut, outW, outH),
-    nikAdaptiveUrl: grayToCanvasDataUrl(adaptiveOut, outW, outH),
-    nikOtsuData: {
-      binary: otsuOut,
-      width: outW,
-      height: outH,
-    },
-  };
-}
-
-// Bangun variasi gambar terpisah per zona kartu e-KTP
+// Bangun variasi gambar area lebar yang tahan terhadap foto cepat lapangan
 async function buildKtpPasses(source) {
   const img = await loadImageElement(source);
 
@@ -745,13 +751,13 @@ async function buildKtpPasses(source) {
   function extractMaxRgbFromCard(relX, relY, relW, relH, targetWidth, rotate90 = false, leftPadPx = 0) {
     const sx = Math.max(0, Math.round(card.x + card.w * relX));
     const sy = Math.max(0, Math.round(card.y + card.h * relY));
-    const sw = Math.max(20, Math.min(alignedCanvas.width - sx, Math.round(card.w * relW)));
-    const sh = Math.max(20, Math.min(alignedCanvas.height - sy, Math.round(card.h * relH)));
+    const sw = Math.max(40, Math.min(alignedCanvas.width - sx, Math.round(card.w * relW)));
+    const sh = Math.max(40, Math.min(alignedCanvas.height - sy, Math.round(card.h * relH)));
 
     const scale = targetWidth / (rotate90 ? sh : sw);
-    const contentW = rotate90 ? Math.max(20, Math.round(sh * scale)) : targetWidth;
+    const contentW = rotate90 ? Math.max(40, Math.round(sh * scale)) : targetWidth;
     const dstW = contentW + leftPadPx;
-    const dstH = rotate90 ? targetWidth : Math.max(20, Math.round(sh * scale));
+    const dstH = rotate90 ? targetWidth : Math.max(40, Math.round(sh * scale));
 
     const canvas = document.createElement('canvas');
     canvas.width = dstW;
@@ -778,36 +784,38 @@ async function buildKtpPasses(source) {
     return { cleanGray, width: dstW, height: dstH };
   }
 
-  // Pass 1: Value-Column Crop (x: 23.5%..72.5%, y: 23%..92%) + bantalan kiri 24px
-  const valCol = extractMaxRgbFromCard(0.235, 0.23, 0.49, 0.69, 1100, false, 24);
-  const valFlat = normalizeIlluminationFlatField(valCol.cleanGray, valCol.width, valCol.height, 30);
-  const valStretched = stretchContrast(valFlat, 0.008, 0.78);
-  const valueColumnUrl = grayToCanvasDataUrl(valStretched, valCol.width, valCol.height);
-
-  // Pass 2, 3, 4: Pita 16 Digit NIK terisolasi dalam 3 mode kontras
-  const { nikCleanUrl, nikOtsuUrl, nikAdaptiveUrl, nikOtsuData } =
-    buildIsolatedNikStrip(extractMaxRgbFromCard);
-
-  // Pass 5: Blok Teks Kiri Lengkap (x: 1.5%..73%, y: 2%..95%) untuk header provinsi & label eksplisit
-  const leftBlock = extractMaxRgbFromCard(0.015, 0.02, 0.715, 0.93, 1300, false, 12);
+  // Pass 1: Blok Teks Kiri Lengkap (x: 1%..74%, y: 1.5%..96% -> bebas dari bingkai pas foto kanan)
+  const leftBlock = extractMaxRgbFromCard(0.01, 0.015, 0.73, 0.945, 1300, false, 16);
   const leftFlat = normalizeIlluminationFlatField(leftBlock.cleanGray, leftBlock.width, leftBlock.height, 34);
   const leftStretched = stretchContrast(leftFlat, 0.008, 0.78);
   const leftBlockUrl = grayToCanvasDataUrl(leftStretched, leftBlock.width, leftBlock.height);
 
-  // Pass 6: Rotasi 90 derajat (jika foto KTP diambil vertikal/portrait)
+  // Pass 2: Blok Teks Kiri Binarisasi Otsu Crisp (dipakai juga untuk verifikasi piksel OCR-A 1 vs 3)
+  const leftOtsu = applyOtsuThreshold(leftStretched);
+  const leftOtsuUrl = grayToCanvasDataUrl(leftOtsu, leftBlock.width, leftBlock.height);
+
+  // Pass 3: Value-Column Crop (x: 23%..73%, y: 22%..93%)
+  const valCol = extractMaxRgbFromCard(0.23, 0.22, 0.50, 0.71, 1100, false, 24);
+  const valFlat = normalizeIlluminationFlatField(valCol.cleanGray, valCol.width, valCol.height, 30);
+  const valStretched = stretchContrast(valFlat, 0.008, 0.78);
+  const valueColumnUrl = grayToCanvasDataUrl(valStretched, valCol.width, valCol.height);
+
+  // Pass 4: Rotasi 90 derajat (hanya jika foto KTP diambil menyamping 90°)
   const rot = extractMaxRgbFromCard(0, 0, 1, 1, 1250, true, 0);
   const rotFlat = normalizeIlluminationFlatField(rot.cleanGray, rot.width, rot.height, 34);
   const rotStretched = stretchContrast(rotFlat, 0.01, 0.80);
   const rotatedUrl = grayToCanvasDataUrl(rotStretched, rot.width, rot.height);
 
   return {
-    valueColumnUrl,
-    nikCleanUrl,
-    nikOtsuUrl,
-    nikAdaptiveUrl,
     leftBlockUrl,
+    leftOtsuUrl,
+    valueColumnUrl,
     rotatedUrl,
-    nikOtsuData,
+    leftOtsuData: {
+      binary: leftOtsu,
+      width: leftBlock.width,
+      height: leftBlock.height,
+    },
   };
 }
 
@@ -987,13 +995,12 @@ function buildExpectedNikDateCode(birthDate, gender) {
   return `${String(ddNum).padStart(2, '0')}${mm}${yy}`;
 }
 
-function scoreNikCandidate(nik16, headerProvCode, expectedDateCode, isExplicitLine, isZoomedStrip = false) {
+function scoreNikCandidate(nik16, headerProvCode, expectedDateCode, isExplicitLine) {
   if (!/^\d{16}$/.test(nik16)) return -999;
   let score = 0;
   if (isValidIndonesianNIKStructure(nik16)) score += 100;
   if (isKnownIndonesianProvince(nik16)) score += 45;
-  if (isExplicitLine) score += 20;
-  if (isZoomedStrip) score += 35;
+  if (isExplicitLine) score += 30;
   if (headerProvCode && nik16.slice(0, 2) === headerProvCode) score += 70;
   if (expectedDateCode && nik16.slice(6, 12) === expectedDateCode) score += 65;
   return score;
@@ -1003,8 +1010,7 @@ function extractBestNikFromDigitStream(
   digitStream,
   headerProvCode = '',
   expectedDateCode = '',
-  isExplicitLine = false,
-  isZoomedStrip = false
+  isExplicitLine = false
 ) {
   if (!digitStream || digitStream.length < 16) return { valid: '', fallback: '', score: -999 };
   let bestValid = '';
@@ -1014,7 +1020,7 @@ function extractBestNikFromDigitStream(
   for (let i = 0; i <= digitStream.length - 16; i++) {
     const rawSub = digitStream.slice(i, i + 16);
     const candidate = applyHeaderGuidedProvinceRepair(rawSub, headerProvCode);
-    const sc = scoreNikCandidate(candidate, headerProvCode, expectedDateCode, isExplicitLine, isZoomedStrip);
+    const sc = scoreNikCandidate(candidate, headerProvCode, expectedDateCode, isExplicitLine);
 
     if (isValidIndonesianNIKStructure(candidate) && sc > bestScore) {
       bestScore = sc;
@@ -1042,8 +1048,14 @@ function stripNoiseChars(str) {
 }
 
 function cleanAlphaField(str) {
-  let cleaned = stripNoiseChars(cleanKtpPunctuation(str));
-  cleaned = cleaned.replace(/^[A-Za-z]\s+(?=[A-Za-z]{3,})/, '');
+  const recoveredI = (str || '')
+    .replace(/([A-Za-z])[!|1]([A-Za-z])/g, '$1I$2')
+    .replace(/([A-Za-z]{2,})[!|1](?=\s|$)/g, '$1I');
+
+  let cleaned = stripNoiseChars(cleanKtpPunctuation(recoveredI));
+  cleaned = cleaned
+    .replace(/^[A-Za-z]\s+(?=[A-Za-z]{3,})/, '')
+    .replace(/\s+[B-DF-HJ-NP-TV-Zb-df-hj-np-tv-z]$/, '');
 
   const words = cleaned
     .split(/\s+/)
@@ -1084,7 +1096,7 @@ function containsKtpLabelWord(str) {
 
 function containsPlaceOrCityWord(str) {
   const upper = (str || '').toUpperCase();
-  return /\b(?:BALIKPAPAN|BATAM|KOTABATAM|SERASAN|JAKARTA|BANDUNG|SURABAYA|MEDAN|MAKASSAR|SEMARANG|PALEMBANG|PEKANBARU|DENPASAR|YOGYAKARTA|SOLO|SURAKARTA|MALANG|BOGOR|DEPOK|TANGERANG|BEKASI|PONTIANAK|SAMARINDA|BANJARMASIN|MANADO|PALU|KENDARI|AMBON|JAYAPURA|KUPANG|MATARAM)\b/.test(
+  return /\b(?:BALIKPAPAN|BATAM|KOTABATAM|SERASAN|JAKARTA|BANDUNG|SURABAYA|MEDAN|MAKASSAR|SEMARANG|PALEMBANG|PEKANBARU|DENPASAR|YOGYAKARTA|SOLO|SURAKARTA|MALANG|BOGOR|DEPOK|TANGERANG|BEKASI|PONTIANAK|SAMARINDA|BANJARMASIN|MANADO|PALU|KENDARI|AMBON|JAYAPURA|KUPANG|MATARAM|SERANG|CILEGON|TANGERANG\s*SELATAN)\b/.test(
     upper
   );
 }
@@ -1294,7 +1306,6 @@ function extractKtpGender(lines) {
   return '';
 }
 
-// Bersihkan baris jalan tanpa merusak nomor rumah/blok dan normalkan awalan "JA"/"J1" -> "JL."
 function cleanStreetText(raw) {
   let cleaned = stripNoiseChars(cleanKtpPunctuation(raw))
     .replace(/^\s*\d{1,2}\s+(?=[A-Za-z]{2,})/, '')
@@ -1302,10 +1313,10 @@ function cleanStreetText(raw) {
     .trim()
     .toUpperCase();
 
-  // Normalisasi "JA PETOJO..." / "J1 PETOJO..." / "JL PETOJO..." menjadi "JL. PETOJO..."
   cleaned = cleaned.replace(/^(?:JA|J[1LI]|JLN)\.?\s+/, 'JL. ');
-  // Rapikan nomor rumah yang menempel (misal "NO9" -> "NO. 9")
-  cleaned = cleaned.replace(/\bNO\.?\s*(\d+)\b/g, 'NO. $1');
+  cleaned = cleaned
+    .replace(/([A-Z])NO\.?\s*(\d+)\b/g, '$1 NO. $2')
+    .replace(/\bNO\.?\s*(\d+)\b/g, 'NO. $1');
   return cleaned;
 }
 
@@ -1351,7 +1362,6 @@ function extractKtpAddress(lines, isValueColumnCrop = false) {
       break;
     }
 
-    // Kunci baris RT/RW (termasuk salah baca "RITRW") agar tidak pernah bocor ke nama jalan
     const rtMatch = line.match(/(?:^|[^A-Za-z])(?:RT\s*[/\\|1lI]?\s*RW|RITRW|RTIRW)\s*[:;=\-.]?\s*(.*)$/i);
     if (rtMatch) {
       const rawRt = normalizeTokenLookalikes(rtMatch[1]);
@@ -1423,8 +1433,15 @@ function extractKtpAddress(lines, isValueColumnCrop = false) {
   return [fullStreet, ...subParts].filter(Boolean).join(', ');
 }
 
-// Pertahankan garis miring "/" pada pekerjaan (misal "PELAJAR/MAHASISWA") dan bersihkan artefak di pinggir
 function cleanOccupationValue(rawVal) {
+  const rawUpper = (rawVal || '').toUpperCase();
+
+  for (const entry of STANDARD_KTP_OCCUPATIONS) {
+    if (entry.pattern.test(rawUpper)) {
+      return entry.label;
+    }
+  }
+
   let cleaned = cleanKtpPunctuation(rawVal)
     .replace(/['"‘’“”|=_~*+<>[\]{}:;€£¥$^`@#&%]/g, ' ')
     .replace(/\s*\/\s*/g, '/')
@@ -1432,18 +1449,11 @@ function cleanOccupationValue(rawVal) {
     .trim()
     .toUpperCase();
 
-  // Buang awalan 1 huruf + spasi atau 1 huruf konsonan artefak yang menempel di depan kata pekerjaan
   cleaned = cleaned
     .replace(/^[A-Z]\s+(?=[A-Z]{3,})/, '')
-    .replace(
-      /^[A-Z](?=(?:PELAJAR|MAHASISWA|KARYAWAN|WIRASWASTA|PEDAGANG|PETANI|BURUH|NELAYAN|MENGURUS|BELUM|TIDAK|PENSIUNAN|PEGAWAI|GURU|DOSEN|DOKTER|PERAWAT|BIDAN|SOPIR|TUKANG))/,
-      ''
-    );
+    .replace(/\s+(?:[A-Z0-9]{1,2}|[0-9]+[A-Z]*)\s*$/, '')
+    .trim();
 
-  // Buang token kode/angka/noise pendek (1-2 karakter) yang menempel di ujung kanan
-  cleaned = cleaned.replace(/\s+(?:[A-Z0-9]{1,2}|[0-9]+[A-Z]*)\s*$/, '').trim();
-
-  // Bersihkan tiap segmen yang dipisahkan "/" tanpa menghilangkan "/"
   const parts = cleaned
     .split('/')
     .map((seg) => cleanAlphaField(seg))
@@ -1489,7 +1499,6 @@ function parseKtpFieldsFromText(
   rawText,
   knownHeaderProvCode = '',
   knownDateCode = '',
-  isZoomedStrip = false,
   isValueColumnCrop = false
 ) {
   const lines = rawText.split('\n').map((l) => l.trim()).filter(Boolean);
@@ -1518,8 +1527,7 @@ function parseKtpFieldsFromText(
       joined,
       headerProvCode,
       expectedDateCode,
-      true,
-      isZoomedStrip
+      true
     );
     if (valid && score > bestNikScore) {
       bestNikScore = score;
@@ -1544,8 +1552,7 @@ function parseKtpFieldsFromText(
       joined,
       headerProvCode,
       expectedDateCode,
-      false,
-      isZoomedStrip
+      false
     );
     if (valid && score > bestNikScore) {
       bestNikScore = score;
@@ -1582,41 +1589,18 @@ function parseKtpFieldsFromText(
   };
 }
 
-function resolveNikByDigitVoting(nikList, headerProvCode = '', expectedDateCode = '') {
-  const validList = nikList
+function resolveBestNik(nikCandidates, headerProvCode = '', expectedDateCode = '') {
+  const validList = nikCandidates
     .map((n) => applyHeaderGuidedProvinceRepair(n, headerProvCode))
     .filter((n) => /^\d{16}$/.test(n));
 
   if (validList.length === 0) return '';
   if (validList.length === 1) return validList[0];
 
-  const votedChars = [];
-  for (let pos = 0; pos < 16; pos++) {
-    const counts = {};
-    for (const nik of validList) {
-      const ch = nik[pos];
-      counts[ch] = (counts[ch] || 0) + 1;
-    }
-    let bestChar = validList[0][pos];
-    let bestCount = -1;
-    for (const [ch, cnt] of Object.entries(counts)) {
-      if (cnt > bestCount) {
-        bestCount = cnt;
-        bestChar = ch;
-      }
-    }
-    votedChars.push(bestChar);
-  }
-
-  const votedNik = votedChars.join('');
-  if (isValidIndonesianNIKStructure(votedNik)) {
-    return votedNik;
-  }
-
   let bestNik = validList[0];
   let bestScore = -999;
   for (const nik of validList) {
-    const sc = scoreNikCandidate(nik, headerProvCode, expectedDateCode, true, true);
+    const sc = scoreNikCandidate(nik, headerProvCode, expectedDateCode, true);
     if (sc > bestScore) {
       bestScore = sc;
       bestNik = nik;
@@ -1718,13 +1702,11 @@ export async function extractTextFromImage(imageSource, mode = 'rekening', onPro
 
     if (mode === 'ktp') {
       const {
-        valueColumnUrl,
-        nikCleanUrl,
-        nikOtsuUrl,
-        nikAdaptiveUrl,
         leftBlockUrl,
+        leftOtsuUrl,
+        valueColumnUrl,
         rotatedUrl,
-        nikOtsuData,
+        leftOtsuData,
       } = await buildKtpPasses(imageSource);
 
       const best = {
@@ -1739,17 +1721,13 @@ export async function extractTextFromImage(imageSource, mode = 'rekening', onPro
       let bestNameScore = -999;
       let headerProvCode = '';
       let knownDateCode = '';
-
-      const nikStripResults = [];
-      const fallbackNikResults = [];
+      const nikCandidates = [];
 
       const passes = [
-        { name: 'Value Column (Full Margin)', url: valueColumnUrl, psm: '6', digitsOnly: false, isValueCol: true },
-        { name: 'NIK Strip Clean', url: nikCleanUrl, psm: '7', digitsOnly: true, isValueCol: false },
-        { name: 'NIK Strip Otsu', url: nikOtsuUrl, psm: '7', digitsOnly: true, isValueCol: false },
-        { name: 'NIK Strip Adaptive', url: nikAdaptiveUrl, psm: '7', digitsOnly: true, isValueCol: false },
-        { name: 'Full Left Block', url: leftBlockUrl, psm: '6', digitsOnly: false, isValueCol: false },
-        { name: 'Rotated 90deg', url: rotatedUrl, psm: '3', digitsOnly: false, isValueCol: false },
+        { name: 'Full Left Block', url: leftBlockUrl, psm: '6', isValueCol: false },
+        { name: 'Full Left Block (Otsu)', url: leftOtsuUrl, psm: '6', isValueCol: false },
+        { name: 'Value Column (Full Margin)', url: valueColumnUrl, psm: '6', isValueCol: true },
+        { name: 'Rotated 90deg', url: rotatedUrl, psm: '3', isValueCol: false },
       ];
 
       for (const pass of passes) {
@@ -1757,7 +1735,7 @@ export async function extractTextFromImage(imageSource, mode = 'rekening', onPro
           pass.name === 'Rotated 90deg' &&
           best.customerName &&
           best.birthDate &&
-          (nikStripResults.length > 0 || fallbackNikResults.length > 0)
+          nikCandidates.length > 0
         ) {
           break;
         }
@@ -1765,7 +1743,7 @@ export async function extractTextFromImage(imageSource, mode = 'rekening', onPro
         try {
           await worker.setParameters({
             tessedit_pageseg_mode: pass.psm,
-            tessedit_char_whitelist: pass.digitsOnly ? '0123456789' : '',
+            tessedit_char_whitelist: '',
           });
         } catch {
           // Abaikan jika parameter tidak didukung
@@ -1777,7 +1755,6 @@ export async function extractTextFromImage(imageSource, mode = 'rekening', onPro
           data.text || '',
           headerProvCode,
           knownDateCode,
-          pass.digitsOnly,
           pass.isValueCol
         );
 
@@ -1789,33 +1766,27 @@ export async function extractTextFromImage(imageSource, mode = 'rekening', onPro
         }
 
         if (parsed.nik && /^\d{16}$/.test(parsed.nik)) {
-          if (pass.digitsOnly) {
-            nikStripResults.push(parsed.nik);
-          } else {
-            fallbackNikResults.push(parsed.nik);
-          }
+          nikCandidates.push(parsed.nik);
         }
 
-        if (!pass.digitsOnly) {
-          if (parsed.customerName && !containsPlaceOrCityWord(parsed.customerName) && parsed.nameScore > bestNameScore) {
-            bestNameScore = parsed.nameScore;
-            best.customerName = parsed.customerName;
-          }
-          if (parsed.birthPlace && !best.birthPlace) {
-            best.birthPlace = parsed.birthPlace;
-          }
-          if (parsed.birthDate && !best.birthDate) {
-            best.birthDate = parsed.birthDate;
-          }
-          if (parsed.gender && !best.gender) {
-            best.gender = parsed.gender;
-          }
-          if (parsed.address && parsed.address.length > best.address.length) {
-            best.address = parsed.address;
-          }
-          if (parsed.occupation && !best.occupation) {
-            best.occupation = parsed.occupation;
-          }
+        if (parsed.customerName && !containsPlaceOrCityWord(parsed.customerName) && parsed.nameScore > bestNameScore) {
+          bestNameScore = parsed.nameScore;
+          best.customerName = parsed.customerName;
+        }
+        if (parsed.birthPlace && !best.birthPlace) {
+          best.birthPlace = parsed.birthPlace;
+        }
+        if (parsed.birthDate && !best.birthDate) {
+          best.birthDate = parsed.birthDate;
+        }
+        if (parsed.gender && !best.gender) {
+          best.gender = parsed.gender;
+        }
+        if (parsed.address && parsed.address.length > best.address.length) {
+          best.address = parsed.address;
+        }
+        if (parsed.occupation && !best.occupation) {
+          best.occupation = parsed.occupation;
         }
       }
 
@@ -1827,17 +1798,9 @@ export async function extractTextFromImage(imageSource, mode = 'rekening', onPro
       }
 
       const finalDateCode = buildExpectedNikDateCode(best.birthDate, best.gender) || knownDateCode;
-      const pool = nikStripResults.length > 0 ? nikStripResults : fallbackNikResults;
-      const votedNik = resolveNikByDigitVoting(pool, headerProvCode, finalDateCode);
-
-      best.nik = votedNik
-        ? refineNikWithOcrAProfile(
-            votedNik,
-            nikOtsuData.binary,
-            nikOtsuData.width,
-            nikOtsuData.height,
-            finalDateCode
-          )
+      const resolvedNik = resolveBestNik(nikCandidates, headerProvCode, finalDateCode);
+      best.nik = resolvedNik
+        ? refineNikWithLeftBlockOcrA(resolvedNik, leftOtsuData, finalDateCode)
         : '';
 
       return best;
