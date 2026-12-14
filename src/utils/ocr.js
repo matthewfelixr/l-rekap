@@ -11,50 +11,455 @@ const KNOWN_PROVINCE_CODES = new Set([
   91, 92, 93, 94, 95, 96,
 ]);
 
-// Pemetaan nama provinsi & wilayah/kecamatan utama di KTP ke 2 digit awal NIK
+// Pemetaan nama provinsi di header KTP ke 2 digit awal NIK
 const PROVINCE_NAME_TO_CODE = [
   { pattern: /AC[E3]H/i, code: '11' },
-  { pattern: /SUM[AO]T[E3]R[AO]\s*UT[AO]R[AO]|SUMUT|M[E3]D[AO]N/i, code: '12' },
-  { pattern: /SUM[AO]T[E3]R[AO]\s*B[AO]R[AO]T|SUMB[AO]R|P[AO]D[AO]NG/i, code: '13' },
-  { pattern: /K[E3]PU[L1I][AO]U[AO]N\s*R[I1L][AO]U|K[E3]PR[I1L]|B[AO]T[AO]M/i, code: '21' },
-  { pattern: /\bR[I1L][AO]U\b|P[E3]K[AO]NB[AO]RU/i, code: '14' },
+  { pattern: /SUM[AO]T[E3]R[AO]\s*UT[AO]R[AO]|SUMUT/i, code: '12' },
+  { pattern: /SUM[AO]T[E3]R[AO]\s*B[AO]R[AO]T|SUMB[AO]R/i, code: '13' },
+  { pattern: /K[E3]PU[L1I][AO]U[AO]N\s*R[I1L][AO]U|K[E3]PR[I1L]/i, code: '21' },
+  { pattern: /\bR[I1L][AO]U\b/i, code: '14' },
   { pattern: /J[AO]MB[I1L]/i, code: '15' },
-  { pattern: /SUM[AO]T[E3]R[AO]\s*S[E3][L1I][AO]T[AO]N|SUMS[E3][L1I]|P[AO][L1I][E3]MB[AO]NG/i, code: '16' },
+  { pattern: /SUM[AO]T[E3]R[AO]\s*S[E3][L1I][AO]T[AO]N|SUMS[E3][L1I]/i, code: '16' },
   { pattern: /B[E3]NGKU[L1I]U/i, code: '17' },
   { pattern: /[L1I][AO]MPUNG/i, code: '18' },
   { pattern: /B[AO]NGK[AO]\s*B[E3][L1I][I1L]TUNG|B[AO]B[E3][L1I]/i, code: '19' },
-  {
-    pattern:
-      /J[AO]K[AO]RT[AO]|G[AO]MB[I1L]R|DUR[I1L]\s*PU[L1I][O0]|P[E3]T[O0]J[O0]|M[E3]NT[E3]NG|T[AO]N[AO]H\s*AB[AO]NG|S[E3]N[E3]N|K[E3]M[AO]Y[O0]R[AO]N|GR[O0]G[O0][L1I]|T[AO]NJUNG\s*PR[I1L][O0]K|K[E3]B[AO]Y[O0]R[AO]N|T[E3]B[E3]T|J[AO]T[I1L]N[E3]G[AO]R[AO]|C[E3]NGK[AO]R[E3]NG/i,
-    code: '31',
-  },
-  { pattern: /J[AO]W[AO]\s*B[AO]R[AO][TI1]|B[AO]NDUNG|B[E3]K[AO]S[I1L]|D[E3]P[O0]K|B[O0]G[O0]R|C[I1L]M[AO]H[I1L]|T[AO]S[I1L]KM[AO][L1I][AO]Y[AO]|C[I1L]R[E3]B[O0]N/i, code: '32' },
-  { pattern: /J[AO]W[AO]\s*T[E3]NG[AO]H|J[AO]T[E3]NG|S[E3]M[AO]R[AO]NG|SUR[AO]K[AO]RT[AO]/i, code: '33' },
-  { pattern: /Y[O0]GY[AO]K[AO]RT[AO]|S[L1I][E3]M[AO]N|B[AO]NTU[L1I]/i, code: '34' },
-  { pattern: /J[AO]W[AO]\s*T[I1L]MUR|J[AO]T[I1L]M|SUR[AO]B[AO]Y[AO]|M[AO][L1I][AO]NG|S[I1L]D[O0][AO]RJ[O0]/i, code: '35' },
-  { pattern: /B[AO]NT[E3]N|T[AO]NG[E3]R[AO]NG|S[E3]R[AO]NG|C[I1L][L1I][E3]G[O0]N/i, code: '36' },
-  { pattern: /\bB[AO][L1I][I1L]\b|D[E3]NP[AO]S[AO]R|B[AO]DUNG/i, code: '51' },
-  { pattern: /NUS[AO]\s*T[E3]NGG[AO]R[AO]\s*B[AO]R[AO]T|\bNTB\b|M[AO]T[AO]R[AO]M/i, code: '52' },
-  { pattern: /NUS[AO]\s*T[E3]NGG[AO]R[AO]\s*T[I1L]MUR|\bNTT\b|KUP[AO]NG/i, code: '53' },
-  { pattern: /K[AO][L1I][I1L]M[AO]NT[AO]N\s*B[AO]R[AO]T|K[AO][L1I]B[AO]R|P[O0]NT[I1L][AO]N[AO]K/i, code: '61' },
-  { pattern: /K[AO][L1I][I1L]M[AO]NT[AO]N\s*T[E3]NG[AO]H|K[AO][L1I]T[E3]NG|P[AO][L1I][AO]NGK[AO]R[AO]Y[AO]/i, code: '62' },
-  { pattern: /K[AO][L1I][I1L]M[AO]NT[AO]N\s*S[E3][L1I][AO]T[AO]N|K[AO][L1I]S[E3][L1I]|B[AO]NJ[AO]RM[AO]S[I1L]N/i, code: '63' },
-  { pattern: /K[AO][L1I][I1L]M[AO]NT[AO]N\s*T[I1L]MUR|K[AO][L1I]T[I1L]M|S[AO]M[AO]R[I1L]ND[AO]|B[AO][L1I][I1L]KP[AO]P[AO]N/i, code: '64' },
-  { pattern: /K[AO][L1I][I1L]M[AO]NT[AO]N\s*UT[AO]R[AO]|K[AO][L1I]T[AO]R[AO]|T[AO]R[AO]K[AO]N/i, code: '65' },
-  { pattern: /SU[L1I][AO]W[E3]S[I1L]\s*UT[AO]R[AO]|SU[L1I]UT|M[AO]N[AO]D[O0]/i, code: '71' },
-  { pattern: /SU[L1I][AO]W[E3]S[I1L]\s*T[E3]NG[AO]H|SU[L1I]T[E3]NG|P[AO][L1I]U/i, code: '72' },
-  { pattern: /SU[L1I][AO]W[E3]S[I1L]\s*S[E3][L1I][AO]T[AO]N|SU[L1I]S[E3][L1I]|M[AO]K[AO]SS[AO]R/i, code: '73' },
-  { pattern: /SU[L1I][AO]W[E3]S[I1L]\s*T[E3]NGG[AO]R[AO]|SU[L1I]TR[AO]|K[E3]ND[AO]R[I1L]/i, code: '74' },
+  { pattern: /J[AO]K[AO]RT[AO]|DKI/i, code: '31' },
+  { pattern: /J[AO]W[AO]\s*B[AO]R[AO][TI1]|J[AO]B[AO]R/i, code: '32' },
+  { pattern: /J[AO]W[AO]\s*T[E3]NG[AO]H|J[AO]T[E3]NG/i, code: '33' },
+  { pattern: /Y[O0]GY[AO]K[AO]RT[AO]/i, code: '34' },
+  { pattern: /J[AO]W[AO]\s*T[I1L]MUR|J[AO]T[I1L]M/i, code: '35' },
+  { pattern: /B[AO]NT[E3]N/i, code: '36' },
+  { pattern: /\bB[AO][L1I][I1L]\b/i, code: '51' },
+  { pattern: /NUS[AO]\s*T[E3]NGG[AO]R[AO]\s*B[AO]R[AO]T|\bNTB\b/i, code: '52' },
+  { pattern: /NUS[AO]\s*T[E3]NGG[AO]R[AO]\s*T[I1L]MUR|\bNTT\b/i, code: '53' },
+  { pattern: /K[AO][L1I][I1L]M[AO]NT[AO]N\s*B[AO]R[AO]T|K[AO][L1I]B[AO]R/i, code: '61' },
+  { pattern: /K[AO][L1I][I1L]M[AO]NT[AO]N\s*T[E3]NG[AO]H|K[AO][L1I]T[E3]NG/i, code: '62' },
+  { pattern: /K[AO][L1I][I1L]M[AO]NT[AO]N\s*S[E3][L1I][AO]T[AO]N|K[AO][L1I]S[E3][L1I]/i, code: '63' },
+  { pattern: /K[AO][L1I][I1L]M[AO]NT[AO]N\s*T[I1L]MUR|K[AO][L1I]T[I1L]M/i, code: '64' },
+  { pattern: /K[AO][L1I][I1L]M[AO]NT[AO]N\s*UT[AO]R[AO]|K[AO][L1I]T[AO]R[AO]/i, code: '65' },
+  { pattern: /SU[L1I][AO]W[E3]S[I1L]\s*UT[AO]R[AO]|SU[L1I]UT/i, code: '71' },
+  { pattern: /SU[L1I][AO]W[E3]S[I1L]\s*T[E3]NG[AO]H|SU[L1I]T[E3]NG/i, code: '72' },
+  { pattern: /SU[L1I][AO]W[E3]S[I1L]\s*S[E3][L1I][AO]T[AO]N|SU[L1I]S[E3][L1I]/i, code: '73' },
+  { pattern: /SU[L1I][AO]W[E3]S[I1L]\s*T[E3]NGG[AO]R[AO]|SU[L1I]TR[AO]/i, code: '74' },
   { pattern: /G[O0]R[O0]NT[AO][L1I][O0]/i, code: '75' },
-  { pattern: /SU[L1I][AO]W[E3]S[I1L]\s*B[AO]R[AO]T|SU[L1I]B[AO]R|M[AO]MUJU/i, code: '76' },
-  { pattern: /M[AO][L1I]UKU\s*UT[AO]R[AO]|M[AO][L1I]UT|T[E3]RN[AO]T[E3]/i, code: '82' },
-  { pattern: /\bM[AO][L1I]UKU\b|AMB[O0]N/i, code: '81' },
-  { pattern: /P[AO]PU[AO]\s*B[AO]R[AO]T\s*D[AO]Y[AO]|S[O0]R[O0]NG/i, code: '96' },
-  { pattern: /P[AO]PU[AO]\s*B[AO]R[AO]T|M[AO]N[O0]KW[AO]R[I1L]/i, code: '92' },
-  { pattern: /P[AO]PU[AO]\s*S[E3][L1I][AO]T[AO]N|M[E3]R[AO]UK[E3]/i, code: '93' },
-  { pattern: /P[AO]PU[AO]\s*T[E3]NG[AO]H|N[AO]B[I1L]R[E3]/i, code: '94' },
-  { pattern: /P[AO]PU[AO]\s*P[E3]GUNUNG[AO]N|W[AO]M[E3]N[AO]/i, code: '95' },
-  { pattern: /\bP[AO]PU[AO]\b|J[AO]Y[AO]PUR[AO]/i, code: '91' },
+  { pattern: /SU[L1I][AO]W[E3]S[I1L]\s*B[AO]R[AO]T|SU[L1I]B[AO]R/i, code: '76' },
+  { pattern: /M[AO][L1I]UKU\s*UT[AO]R[AO]|M[AO][L1I]UT/i, code: '82' },
+  { pattern: /\bM[AO][L1I]UKU\b/i, code: '81' },
+  { pattern: /P[AO]PU[AO]\s*B[AO]R[AO]T\s*D[AO]Y[AO]/i, code: '96' },
+  { pattern: /P[AO]PU[AO]\s*B[AO]R[AO]T/i, code: '92' },
+  { pattern: /P[AO]PU[AO]\s*S[E3][L1I][AO]T[AO]N/i, code: '93' },
+  { pattern: /P[AO]PU[AO]\s*T[E3]NG[AO]H/i, code: '94' },
+  { pattern: /P[AO]PU[AO]\s*P[E3]GUNUNG[AO]N/i, code: '95' },
+  { pattern: /\bP[AO]PU[AO]\b/i, code: '91' },
+];
+
+// Pemetaan Kabupaten / Kota Resmi Kemendagri ke 4 digit awal NIK (PPKK)
+// Catatan: Entri "KOTA ..." ditaruh lebih dulu agar tidak tertukar dengan "KABUPATEN ..."
+const KABUPATEN_KOTA_TO_CODE = [
+  // 11 Aceh
+  { pattern: /KOTA\s+BANDA\s*ACEH|BANDA\s*ACEH/i, code: '1171' },
+  { pattern: /KOTA\s+SABANG|\bSABANG\b/i, code: '1172' },
+  { pattern: /KOTA\s+LHOKSEUMAWE|LHOKSEUMAWE/i, code: '1173' },
+  { pattern: /KOTA\s+LANGSA|\bLANGSA\b/i, code: '1174' },
+  { pattern: /KOTA\s+SUBULUSSALAM|SUBULUSSALAM/i, code: '1175' },
+  { pattern: /ACEH\s+SELATAN/i, code: '1101' },
+  { pattern: /ACEH\s+TENGGARA/i, code: '1102' },
+  { pattern: /ACEH\s+TIMUR/i, code: '1103' },
+  { pattern: /ACEH\s+TENGAH/i, code: '1104' },
+  { pattern: /ACEH\s+BARAT\s+DAYA/i, code: '1112' },
+  { pattern: /ACEH\s+BARAT/i, code: '1105' },
+  { pattern: /ACEH\s+BESAR/i, code: '1106' },
+  { pattern: /PIDIE\s+JAYA/i, code: '1118' },
+  { pattern: /\bPIDIE\b/i, code: '1107' },
+  { pattern: /ACEH\s+UTARA/i, code: '1108' },
+  { pattern: /SIMEULUE/i, code: '1109' },
+  { pattern: /ACEH\s+SINGKIL/i, code: '1110' },
+  { pattern: /BIREUEN/i, code: '1111' },
+  { pattern: /GAYO\s+LUES/i, code: '1113' },
+  { pattern: /ACEH\s+JAYA/i, code: '1114' },
+  { pattern: /NAGAN\s+RAYA/i, code: '1115' },
+  { pattern: /ACEH\s+TAMIANG/i, code: '1116' },
+  { pattern: /BENER\s+MERIAH/i, code: '1117' },
+
+  // 12 Sumatera Utara
+  { pattern: /KOTA\s+MEDAN|\bMEDAN\b/i, code: '1271' },
+  { pattern: /KOTA\s+PEMATANG\s*SIANTAR|PEMATANG\s*SIANTAR/i, code: '1272' },
+  { pattern: /KOTA\s+SIBOLGA|\bSIBOLGA\b/i, code: '1273' },
+  { pattern: /KOTA\s+TANJUNG\s*BALAI|TANJUNG\s*BALAI/i, code: '1274' },
+  { pattern: /KOTA\s+BINJAI|\bBINJAI\b/i, code: '1275' },
+  { pattern: /KOTA\s+TEBING\s*TINGGI|TEBING\s*TINGGI/i, code: '1276' },
+  { pattern: /KOTA\s+PADANG\s*SIDEMPUAN|PADANG\s*SIDEMPUAN/i, code: '1277' },
+  { pattern: /KOTA\s+GUNUNGSITOLI|GUNUNGSITOLI/i, code: '1278' },
+  { pattern: /TAPANULI\s+TENGAH/i, code: '1201' },
+  { pattern: /TAPANULI\s+UTARA/i, code: '1202' },
+  { pattern: /TAPANULI\s+SELATAN/i, code: '1203' },
+  { pattern: /NIAS\s+SELATAN/i, code: '1214' },
+  { pattern: /NIAS\s+UTARA/i, code: '1224' },
+  { pattern: /NIAS\s+BARAT/i, code: '1225' },
+  { pattern: /\bNIAS\b/i, code: '1204' },
+  { pattern: /LANGKAT/i, code: '1205' },
+  { pattern: /\bKARO\b/i, code: '1206' },
+  { pattern: /DELI\s+SERDANG/i, code: '1207' },
+  { pattern: /SIMALUNGUN/i, code: '1208' },
+  { pattern: /ASAHAN/i, code: '1209' },
+  { pattern: /LABUHAN\s*BATU\s+SELATAN/i, code: '1222' },
+  { pattern: /LABUHAN\s*BATU\s+UTARA/i, code: '1223' },
+  { pattern: /LABUHAN\s*BATU/i, code: '1210' },
+  { pattern: /DAIRI/i, code: '1211' },
+  { pattern: /\bTOBA\b/i, code: '1212' },
+  { pattern: /MANDAILING\s+NATAL/i, code: '1213' },
+  { pattern: /PAKPAK\s+BHARAT/i, code: '1215' },
+  { pattern: /HUMBANG\s+HASUNDUTAN/i, code: '1216' },
+  { pattern: /SAMOSIR/i, code: '1217' },
+  { pattern: /SERDANG\s+BEDAGAI/i, code: '1218' },
+  { pattern: /BATU\s*BARA/i, code: '1219' },
+  { pattern: /PADANG\s+LAWAS\s+UTARA/i, code: '1220' },
+  { pattern: /PADANG\s+LAWAS/i, code: '1221' },
+
+  // 13 Sumatera Barat
+  { pattern: /KOTA\s+PADANG\s+PANJANG|PADANG\s+PANJANG/i, code: '1374' },
+  { pattern: /KOTA\s+PADANG\b|\bPADANG\b/i, code: '1371' },
+  { pattern: /KOTA\s+SOLOK/i, code: '1372' },
+  { pattern: /KOTA\s+SAWAHLUNTO|SAWAHLUNTO/i, code: '1373' },
+  { pattern: /KOTA\s+BUKITTINGGI|BUKITTINGGI/i, code: '1375' },
+  { pattern: /KOTA\s+PAYAKUMBUH|PAYAKUMBUH/i, code: '1376' },
+  { pattern: /KOTA\s+PARIAMAN/i, code: '1377' },
+  { pattern: /PESISIR\s+SELATAN/i, code: '1301' },
+  { pattern: /SOLOK\s+SELATAN/i, code: '1311' },
+  { pattern: /\bSOLOK\b/i, code: '1302' },
+  { pattern: /SIJUNJUNG/i, code: '1303' },
+  { pattern: /TANAH\s+DATAR/i, code: '1304' },
+  { pattern: /PADANG\s+PARIAMAN/i, code: '1305' },
+  { pattern: /\bAGAM\b/i, code: '1306' },
+  { pattern: /LIMA\s+PULUH\s+KOTA/i, code: '1307' },
+  { pattern: /PASAMAN\s+BARAT/i, code: '1312' },
+  { pattern: /\bPASAMAN\b/i, code: '1308' },
+  { pattern: /MENTAWAI/i, code: '1309' },
+  { pattern: /DHARMASRAYA/i, code: '1310' },
+
+  // 14 Riau & 21 Kepri
+  { pattern: /KOTA\s+PEKANBARU|PEKANBARU/i, code: '1471' },
+  { pattern: /KOTA\s+DUMAI|\bDUMAI\b/i, code: '1472' },
+  { pattern: /KAMPAR/i, code: '1401' },
+  { pattern: /INDRAGIRI\s+HULU/i, code: '1402' },
+  { pattern: /BENGKALIS/i, code: '1403' },
+  { pattern: /INDRAGIRI\s+HILIR/i, code: '1404' },
+  { pattern: /PELALAWAN/i, code: '1405' },
+  { pattern: /ROKAN\s+HULU/i, code: '1406' },
+  { pattern: /ROKAN\s+HILIR/i, code: '1407' },
+  { pattern: /\bSIAK\b/i, code: '1408' },
+  { pattern: /KUANTAN\s+SINGINGI/i, code: '1409' },
+  { pattern: /MERANTI/i, code: '1410' },
+  { pattern: /KOTA\s+BATAM|\bBATAM\b/i, code: '2171' },
+  { pattern: /KOTA\s+TANJUNG\s*PINANG|TANJUNG\s*PINANG/i, code: '2172' },
+  { pattern: /BINTAN/i, code: '2101' },
+  { pattern: /KARIMUN/i, code: '2102' },
+  { pattern: /NATUNA/i, code: '2103' },
+  { pattern: /LINGGA/i, code: '2104' },
+  { pattern: /ANAMBAS/i, code: '2105' },
+
+  // 15 Jambi, 16 Sumsel, 17 Bengkulu, 18 Lampung, 19 Babel
+  { pattern: /KOTA\s+JAMBI/i, code: '1571' },
+  { pattern: /SUNGAI\s+PENUH/i, code: '1572' },
+  { pattern: /KERINCI/i, code: '1501' },
+  { pattern: /MERANGIN/i, code: '1502' },
+  { pattern: /SAROLANGUN/i, code: '1503' },
+  { pattern: /BATANG\s*HARI/i, code: '1504' },
+  { pattern: /MUARO\s+JAMBI/i, code: '1505' },
+  { pattern: /TANJUNG\s+JABUNG\s+BARAT/i, code: '1506' },
+  { pattern: /TANJUNG\s+JABUNG\s+TIMUR/i, code: '1507' },
+  { pattern: /BUNGO/i, code: '1508' },
+  { pattern: /TEBO/i, code: '1509' },
+  { pattern: /KOTA\s+PALEMBANG|PALEMBANG/i, code: '1671' },
+  { pattern: /PAGAR\s+ALAM/i, code: '1672' },
+  { pattern: /LUBUK\s*LINGGAU/i, code: '1673' },
+  { pattern: /PRABUMULIH/i, code: '1674' },
+  { pattern: /OGAN\s+KOMERING\s+ULU\s+TIMUR/i, code: '1608' },
+  { pattern: /OGAN\s+KOMERING\s+ULU\s+SELATAN/i, code: '1609' },
+  { pattern: /OGAN\s+KOMERING\s+ULU/i, code: '1601' },
+  { pattern: /OGAN\s+KOMERING\s+ILIR/i, code: '1602' },
+  { pattern: /MUARA\s+ENIM/i, code: '1603' },
+  { pattern: /LAHAT/i, code: '1604' },
+  { pattern: /MUSI\s+RAWAS\s+UTARA/i, code: '1613' },
+  { pattern: /MUSI\s+RAWAS/i, code: '1605' },
+  { pattern: /MUSI\s+BANYUASIN/i, code: '1606' },
+  { pattern: /BANYUASIN/i, code: '1607' },
+  { pattern: /OGAN\s+ILIR/i, code: '1610' },
+  { pattern: /EMPAT\s+LAWANG/i, code: '1611' },
+  { pattern: /PENUKAL\s+ABAB/i, code: '1612' },
+  { pattern: /KOTA\s+BENGKULU/i, code: '1771' },
+  { pattern: /BENGKULU\s+SELATAN/i, code: '1701' },
+  { pattern: /REJANG\s+LEBONG/i, code: '1702' },
+  { pattern: /BENGKULU\s+UTARA/i, code: '1703' },
+  { pattern: /\bKAUR\b/i, code: '1704' },
+  { pattern: /SELUMA/i, code: '1705' },
+  { pattern: /MUKOMUKO/i, code: '1706' },
+  { pattern: /KEPAHIANG/i, code: '1708' },
+  { pattern: /BENGKULU\s+TENGAH/i, code: '1709' },
+  { pattern: /BANDAR\s+LAMPUNG/i, code: '1871' },
+  { pattern: /KOTA\s+METRO|\bMETRO\b/i, code: '1872' },
+  { pattern: /LAMPUNG\s+SELATAN/i, code: '1801' },
+  { pattern: /LAMPUNG\s+TENGAH/i, code: '1802' },
+  { pattern: /LAMPUNG\s+UTARA/i, code: '1803' },
+  { pattern: /LAMPUNG\s+BARAT/i, code: '1804' },
+  { pattern: /TULANG\s+BAWANG\s+BARAT/i, code: '1812' },
+  { pattern: /TULANG\s+BAWANG/i, code: '1805' },
+  { pattern: /TANGGAMUS/i, code: '1806' },
+  { pattern: /LAMPUNG\s+TIMUR/i, code: '1807' },
+  { pattern: /WAY\s+KANAN/i, code: '1808' },
+  { pattern: /PESAWARAN/i, code: '1809' },
+  { pattern: /PRINGSEWU/i, code: '1810' },
+  { pattern: /MESUJI/i, code: '1811' },
+  { pattern: /PESISIR\s+BARAT/i, code: '1813' },
+  { pattern: /PANGKAL\s*PINANG/i, code: '1971' },
+  { pattern: /BANGKA\s+SELATAN/i, code: '1903' },
+  { pattern: /BANGKA\s+TENGAH/i, code: '1904' },
+  { pattern: /BANGKA\s+BARAT/i, code: '1905' },
+  { pattern: /BELITUNG\s+TIMUR/i, code: '1906' },
+  { pattern: /BELITUNG/i, code: '1902' },
+  { pattern: /KABUPATEN\s+BANGKA|\bBANGKA\b/i, code: '1901' },
+
+  // 31 DKI Jakarta
+  { pattern: /KEPULAUAN\s+SERIBU/i, code: '3101' },
+  { pattern: /JAKARTA\s+PUSAT/i, code: '3171' },
+  { pattern: /JAKARTA\s+UTARA/i, code: '3172' },
+  { pattern: /JAKARTA\s+BARAT/i, code: '3173' },
+  { pattern: /JAKARTA\s+SELATAN/i, code: '3174' },
+  { pattern: /JAKARTA\s+TIMUR/i, code: '3175' },
+
+  // 32 Jawa Barat
+  { pattern: /KOTA\s+BOGOR/i, code: '3271' },
+  { pattern: /KOTA\s+SUKABUMI/i, code: '3272' },
+  { pattern: /KOTA\s+BANDUNG/i, code: '3273' },
+  { pattern: /KOTA\s+CIREBON/i, code: '3274' },
+  { pattern: /KOTA\s+BEKASI/i, code: '3275' },
+  { pattern: /KOTA\s+DEPOK|\bDEPOK\b/i, code: '3276' },
+  { pattern: /KOTA\s+CIMAHI|\bCIMAHI\b/i, code: '3277' },
+  { pattern: /KOTA\s+TASIKMALAYA/i, code: '3278' },
+  { pattern: /KOTA\s+BANJAR/i, code: '3279' },
+  { pattern: /BANDUNG\s+BARAT/i, code: '3217' },
+  { pattern: /KABUPATEN\s+BOGOR|\bBOGOR\b/i, code: '3201' },
+  { pattern: /KABUPATEN\s+SUKABUMI|\bSUKABUMI\b/i, code: '3202' },
+  { pattern: /CIANJUR/i, code: '3203' },
+  { pattern: /KABUPATEN\s+BANDUNG|\bBANDUNG\b/i, code: '3204' },
+  { pattern: /GARUT/i, code: '3205' },
+  { pattern: /KABUPATEN\s+TASIKMALAYA|\bTASIKMALAYA\b/i, code: '3206' },
+  { pattern: /CIAMIS/i, code: '3207' },
+  { pattern: /KUNINGAN/i, code: '3208' },
+  { pattern: /KABUPATEN\s+CIREBON|\bCIREBON\b/i, code: '3209' },
+  { pattern: /MAJALENGKA/i, code: '3210' },
+  { pattern: /SUMEDANG/i, code: '3211' },
+  { pattern: /INDRAMAYU/i, code: '3212' },
+  { pattern: /SUBANG/i, code: '3213' },
+  { pattern: /PURWAKARTA/i, code: '3214' },
+  { pattern: /KARAWANG/i, code: '3215' },
+  { pattern: /KABUPATEN\s+BEKASI|\bBEKASI\b/i, code: '3216' },
+  { pattern: /PANGANDARAN/i, code: '3218' },
+
+  // 33 Jawa Tengah
+  { pattern: /KOTA\s+MAGELANG/i, code: '3371' },
+  { pattern: /KOTA\s+SURAKARTA|SURAKARTA|\bSOLO\b/i, code: '3372' },
+  { pattern: /KOTA\s+SALATIGA|\bSALATIGA\b/i, code: '3373' },
+  { pattern: /KOTA\s+SEMARANG/i, code: '3374' },
+  { pattern: /KOTA\s+PEKALONGAN/i, code: '3375' },
+  { pattern: /KOTA\s+TEGAL/i, code: '3376' },
+  { pattern: /CILACAP/i, code: '3301' },
+  { pattern: /BANYUMAS/i, code: '3302' },
+  { pattern: /PURBALINGGA/i, code: '3303' },
+  { pattern: /BANJARNEGARA/i, code: '3304' },
+  { pattern: /KEBUMEN/i, code: '3305' },
+  { pattern: /PURWOREJO/i, code: '3306' },
+  { pattern: /WONOSOBO/i, code: '3307' },
+  { pattern: /KABUPATEN\s+MAGELANG|\bMAGELANG\b/i, code: '3308' },
+  { pattern: /BOYOLALI/i, code: '3309' },
+  { pattern: /KLATEN/i, code: '3310' },
+  { pattern: /SUKOHARJO/i, code: '3311' },
+  { pattern: /WONOGIRI/i, code: '3312' },
+  { pattern: /KARANGANYAR/i, code: '3313' },
+  { pattern: /SRAGEN/i, code: '3314' },
+  { pattern: /GROBOGAN/i, code: '3315' },
+  { pattern: /BLORA/i, code: '3316' },
+  { pattern: /REMBANG/i, code: '3317' },
+  { pattern: /\bPATI\b/i, code: '3318' },
+  { pattern: /KUDUS/i, code: '3319' },
+  { pattern: /JEPARA/i, code: '3320' },
+  { pattern: /DEMAK/i, code: '3321' },
+  { pattern: /KABUPATEN\s+SEMARANG|\bSEMARANG\b/i, code: '3322' },
+  { pattern: /TEMANGGUNG/i, code: '3323' },
+  { pattern: /KENDAL/i, code: '3324' },
+  { pattern: /BATANG/i, code: '3325' },
+  { pattern: /KABUPATEN\s+PEKALONGAN|\bPEKALONGAN\b/i, code: '3326' },
+  { pattern: /PEMALANG/i, code: '3327' },
+  { pattern: /KABUPATEN\s+TEGAL|\bTEGAL\b/i, code: '3328' },
+  { pattern: /BREBES/i, code: '3329' },
+
+  // 34 DI Yogyakarta
+  { pattern: /KOTA\s+YOGYAKARTA/i, code: '3471' },
+  { pattern: /KULON\s+PROGO/i, code: '3401' },
+  { pattern: /BANTUL/i, code: '3402' },
+  { pattern: /GUNUNG\s*KIDUL/i, code: '3403' },
+  { pattern: /SLEMAN/i, code: '3404' },
+
+  // 35 Jawa Timur
+  { pattern: /KOTA\s+KEDIRI/i, code: '3571' },
+  { pattern: /KOTA\s+BLITAR/i, code: '3572' },
+  { pattern: /KOTA\s+MALANG/i, code: '3573' },
+  { pattern: /KOTA\s+PROBOLINGGO/i, code: '3574' },
+  { pattern: /KOTA\s+PASURUAN/i, code: '3575' },
+  { pattern: /KOTA\s+MOJOKERTO/i, code: '3576' },
+  { pattern: /KOTA\s+MADIUN/i, code: '3577' },
+  { pattern: /KOTA\s+SURABAYA|SURABAYA/i, code: '3578' },
+  { pattern: /KOTA\s+BATU|\bBATU\b/i, code: '3579' },
+  { pattern: /PACITAN/i, code: '3501' },
+  { pattern: /PONOROGO/i, code: '3502' },
+  { pattern: /TRENGGALEK/i, code: '3503' },
+  { pattern: /TULUNGAGUNG/i, code: '3504' },
+  { pattern: /KABUPATEN\s+BLITAR|\bBLITAR\b/i, code: '3505' },
+  { pattern: /KABUPATEN\s+KEDIRI|\bKEDIRI\b/i, code: '3506' },
+  { pattern: /KABUPATEN\s+MALANG|\bMALANG\b/i, code: '3507' },
+  { pattern: /LUMAJANG/i, code: '3508' },
+  { pattern: /JEMBER/i, code: '3509' },
+  { pattern: /BANYUWANGI/i, code: '3510' },
+  { pattern: /BONDOWOSO/i, code: '3511' },
+  { pattern: /SITUBONDO/i, code: '3512' },
+  { pattern: /KABUPATEN\s+PROBOLINGGO|\bPROBOLINGGO\b/i, code: '3513' },
+  { pattern: /KABUPATEN\s+PASURUAN|\bPASURUAN\b/i, code: '3514' },
+  { pattern: /SIDOARJO/i, code: '3515' },
+  { pattern: /KABUPATEN\s+MOJOKERTO|\bMOJOKERTO\b/i, code: '3516' },
+  { pattern: /JOMBANG/i, code: '3517' },
+  { pattern: /NGANJUK/i, code: '3518' },
+  { pattern: /KABUPATEN\s+MADIUN|\bMADIUN\b/i, code: '3519' },
+  { pattern: /MAGETAN/i, code: '3520' },
+  { pattern: /NGAWI/i, code: '3521' },
+  { pattern: /BOJONEGORO/i, code: '3522' },
+  { pattern: /TUBAN/i, code: '3523' },
+  { pattern: /LAMONGAN/i, code: '3524' },
+  { pattern: /GRESIK/i, code: '3525' },
+  { pattern: /BANGKALAN/i, code: '3526' },
+  { pattern: /SAMPANG/i, code: '3527' },
+  { pattern: /PAMEKASAN/i, code: '3528' },
+  { pattern: /SUMENEP/i, code: '3529' },
+
+  // 36 Banten
+  { pattern: /TANGERANG\s+SELATAN/i, code: '3674' },
+  { pattern: /KOTA\s+TANGERANG/i, code: '3671' },
+  { pattern: /KOTA\s+CILEGON|CILEGON/i, code: '3672' },
+  { pattern: /KOTA\s+SERANG/i, code: '3673' },
+  { pattern: /PANDEGLANG/i, code: '3601' },
+  { pattern: /KABUPATEN\s+LEBAK|\bLEBAK\b/i, code: '3602' },
+  { pattern: /KABUPATEN\s+TANGERANG|\bTANGERANG\b/i, code: '3603' },
+  { pattern: /KABUPATEN\s+SERANG|\bSERANG\b/i, code: '3604' },
+
+  // 51 Bali, 52 NTB, 53 NTT
+  { pattern: /KOTA\s+DENPASAR|DENPASAR/i, code: '5171' },
+  { pattern: /JEMBRANA/i, code: '5101' },
+  { pattern: /TABANAN/i, code: '5102' },
+  { pattern: /BADUNG/i, code: '5103' },
+  { pattern: /GIANYAR/i, code: '5104' },
+  { pattern: /KLUNGKUNG/i, code: '5105' },
+  { pattern: /BANGLI/i, code: '5106' },
+  { pattern: /KARANGASEM/i, code: '5107' },
+  { pattern: /BULELENG/i, code: '5108' },
+  { pattern: /KOTA\s+MATARAM|MATARAM/i, code: '5271' },
+  { pattern: /KOTA\s+BIMA/i, code: '5272' },
+  { pattern: /LOMBOK\s+BARAT/i, code: '5201' },
+  { pattern: /LOMBOK\s+TENGAH/i, code: '5202' },
+  { pattern: /LOMBOK\s+TIMUR/i, code: '5203' },
+  { pattern: /SUMBAWA\s+BARAT/i, code: '5207' },
+  { pattern: /SUMBAWA/i, code: '5204' },
+  { pattern: /DOMPU/i, code: '5205' },
+  { pattern: /KABUPATEN\s+BIMA|\bBIMA\b/i, code: '5206' },
+  { pattern: /LOMBOK\s+UTARA/i, code: '5208' },
+  { pattern: /KOTA\s+KUPANG/i, code: '5371' },
+  { pattern: /KABUPATEN\s+KUPANG|\bKUPANG\b/i, code: '5301' },
+
+  // 61-65 Kalimantan
+  { pattern: /KOTA\s+PONTIANAK|PONTIANAK/i, code: '6171' },
+  { pattern: /KOTA\s+SINGKAWANG|SINGKAWANG/i, code: '6172' },
+  { pattern: /SAMBAS/i, code: '6101' },
+  { pattern: /MEMPAWAH/i, code: '6102' },
+  { pattern: /SANGGAU/i, code: '6103' },
+  { pattern: /KETAPANG/i, code: '6104' },
+  { pattern: /SINTANG/i, code: '6105' },
+  { pattern: /KAPUAS\s+HULU/i, code: '6106' },
+  { pattern: /BENGKAYANG/i, code: '6107' },
+  { pattern: /LANDAK/i, code: '6108' },
+  { pattern: /SEKADAU/i, code: '6109' },
+  { pattern: /MELAWI/i, code: '6110' },
+  { pattern: /KAYONG\s+UTARA/i, code: '6111' },
+  { pattern: /KUBU\s+RAYA/i, code: '6112' },
+  { pattern: /PALANGKA\s*RAYA/i, code: '6271' },
+  { pattern: /KOTAWARINGIN\s+BARAT/i, code: '6201' },
+  { pattern: /KOTAWARINGIN\s+TIMUR/i, code: '6202' },
+  { pattern: /KOTA\s+BANJARMASIN|BANJARMASIN/i, code: '6371' },
+  { pattern: /KOTA\s+BANJARBARU|BANJARBARU/i, code: '6372' },
+  { pattern: /TANAH\s+LAUT/i, code: '6301' },
+  { pattern: /KOTABARU/i, code: '6302' },
+  { pattern: /KABUPATEN\s+BANJAR|\bBANJAR\b/i, code: '6303' },
+  { pattern: /BARITO\s+KUALA/i, code: '6304' },
+  { pattern: /TABALONG/i, code: '6309' },
+  { pattern: /TANAH\s+BUMBU/i, code: '6310' },
+  { pattern: /KOTA\s+BALIKPAPAN|BALIKPAPAN/i, code: '6471' },
+  { pattern: /KOTA\s+SAMARINDA|SAMARINDA/i, code: '6472' },
+  { pattern: /KOTA\s+BONTANG|BONTANG/i, code: '6474' },
+  { pattern: /PASER/i, code: '6401' },
+  { pattern: /KUTAI\s+KARTANEGARA/i, code: '6402' },
+  { pattern: /BERAU/i, code: '6403' },
+  { pattern: /KUTAI\s+BARAT/i, code: '6407' },
+  { pattern: /KUTAI\s+TIMUR/i, code: '6408' },
+  { pattern: /PENAJAM\s+PASER\s+UTARA/i, code: '6409' },
+  { pattern: /KOTA\s+TARAKAN|TARAKAN/i, code: '6571' },
+  { pattern: /BULUNGAN/i, code: '6501' },
+  { pattern: /NUNUKAN/i, code: '6503' },
+
+  // 71-76 Sulawesi
+  { pattern: /KOTA\s+MANADO|MANADO/i, code: '7171' },
+  { pattern: /KOTA\s+BITUNG|BITUNG/i, code: '7172' },
+  { pattern: /KOTA\s+TOMOHON|TOMOHON/i, code: '7173' },
+  { pattern: /KOTA\s+KOTAMOBAGU|KOTAMOBAGU/i, code: '7174' },
+  { pattern: /MINAHASA\s+SELATAN/i, code: '7105' },
+  { pattern: /MINAHASA\s+UTARA/i, code: '7106' },
+  { pattern: /MINAHASA\s+TENGGARA/i, code: '7107' },
+  { pattern: /MINAHASA/i, code: '7102' },
+  { pattern: /KOTA\s+PALU|\bPALU\b/i, code: '7271' },
+  { pattern: /DONGGALA/i, code: '7203' },
+  { pattern: /MOROWALI\s+UTARA/i, code: '7212' },
+  { pattern: /MOROWALI/i, code: '7206' },
+  { pattern: /KOTA\s+MAKASSAR|MAKASSAR/i, code: '7371' },
+  { pattern: /KOTA\s+PAREPARE|PAREPARE/i, code: '7372' },
+  { pattern: /KOTA\s+PALOPO|PALOPO/i, code: '7373' },
+  { pattern: /GOWA/i, code: '7306' },
+  { pattern: /BONE/i, code: '7308' },
+  { pattern: /MAROS/i, code: '7309' },
+  { pattern: /BULUKUMBA/i, code: '7302' },
+  { pattern: /LUWU\s+UTARA/i, code: '7322' },
+  { pattern: /LUWU\s+TIMUR/i, code: '7324' },
+  { pattern: /\bLUWU\b/i, code: '7317' },
+  { pattern: /TANA\s+TORAJA/i, code: '7318' },
+  { pattern: /TORAJA\s+UTARA/i, code: '7326' },
+  { pattern: /KOTA\s+KENDARI|KENDARI/i, code: '7471' },
+  { pattern: /KOTA\s+BAUBAU|BAUBAU/i, code: '7472' },
+  { pattern: /KOTA\s+GORONTALO/i, code: '7571' },
+  { pattern: /MAMUJU\s+TENGAH/i, code: '7606' },
+  { pattern: /MAMUJU/i, code: '7602' },
+  { pattern: /POLEWALI\s+MANDAR/i, code: '7604' },
+
+  // 81-82 Maluku & 91-96 Papua
+  { pattern: /KOTA\s+AMBON|AMBON/i, code: '8171' },
+  { pattern: /KOTA\s+TUAL|\bTUAL\b/i, code: '8172' },
+  { pattern: /KOTA\s+TERNATE|TERNATE/i, code: '8271' },
+  { pattern: /TIDORE/i, code: '8272' },
+  { pattern: /KOTA\s+JAYAPURA/i, code: '9171' },
+  { pattern: /KABUPATEN\s+JAYAPURA|\bJAYAPURA\b/i, code: '9103' },
+  { pattern: /BIAK\s+NUMFOR/i, code: '9106' },
+  { pattern: /MANOKWARI\s+SELATAN/i, code: '9211' },
+  { pattern: /MANOKWARI/i, code: '9202' },
+  { pattern: /MERAUKE/i, code: '9301' },
+  { pattern: /MIMIKA/i, code: '9404' },
+  { pattern: /NABIRE/i, code: '9401' },
+  { pattern: /JAYAWIJAYA/i, code: '9501' },
+  { pattern: /KOTA\s+SORONG/i, code: '9671' },
+  { pattern: /KABUPATEN\s+SORONG|\bSORONG\b/i, code: '9601' },
 ];
 
 // Kamus kata nama baku Indonesia untuk pemisahan tepat pada token nama yang tergabung tanpa spasi
@@ -188,20 +593,20 @@ const INDONESIAN_NAME_WORDS = new Set([
   'RUKMINI', 'RULI', 'RULLY', 'RUMI', 'RUSDI', 'RUSLAN', 'RUSLI', 'RUSMAN', 'RUSTAM',
   'RUTH', 'RYAN',
   'SABRINA', 'SADIKIN', 'SAEPUDIN', 'SAEPUL', 'SAFIRA', 'SAFITRI', 'SAHRUL', 'SAID',
-  'SAIFUL', 'SAIFULLAH', 'SAKTI', 'SALAM', 'SALAMAH', 'SALEH', 'SALIM', 'SALMA', 'SALMAN',
-  'SALSABILA', 'SAMUEL', 'SAMSUL', 'SANDI', 'SANDRA', 'SANDY', 'SANI', 'SANJAYA', 'SANTI',
-  'SANTIKA', 'SANTOSO', 'SAPUTRA', 'SAPUTRI', 'SARAH', 'SARI', 'SARIPUDIN', 'SARTIKA',
-  'SASMITA', 'SATRIA', 'SATRIO', 'SEKAR', 'SELAMET', 'SELVI', 'SELVIA', 'SELVIANA',
-  'SEPTI', 'SEPTIAN', 'SEPTIANA', 'SEPTIANI', 'SEPTIANTO', 'SETIA', 'SETIADI', 'SETIAWAN',
-  'SETIAWATI', 'SETYO', 'SETYOWATI', 'SHAFIRA', 'SHAHAB', 'SHANIA', 'SHEILA', 'SHERLY',
-  'SHINTA', 'SHINTIA', 'SIDIK', 'SIGIT', 'SILVA', 'SILVI', 'SILVIA', 'SILVIANA', 'SIMON',
-  'SINAGA', 'SINTA', 'SINTIA', 'SISCA', 'SISKA', 'SISWANTO', 'SITI', 'SLAMET', 'SOFI',
-  'SOFIA', 'SOFIAN', 'SOFYAN', 'SOLEH', 'SOLEHA', 'SOLEHAH', 'SOLIHIN', 'SONI', 'SONIA',
-  'SONNY', 'SONY', 'SRI', 'STEFANI', 'STEFANUS', 'STELLA', 'STEPHANIE', 'STEPHEN',
+  'SAIDAN', 'SAIFUL', 'SAIFULLAH', 'SAKTI', 'SALAM', 'SALAMAH', 'SALEH', 'SALIM', 'SALMA',
+  'SALMAN', 'SALSABILA', 'SAMUEL', 'SAMSUL', 'SANDI', 'SANDRA', 'SANDY', 'SANI', 'SANJAYA',
+  'SANTI', 'SANTIKA', 'SANTOSO', 'SAPUTRA', 'SAPUTRI', 'SARAH', 'SARI', 'SARIPUDIN',
+  'SARTIKA', 'SASMITA', 'SATRIA', 'SATRIO', 'SEKAR', 'SELAMET', 'SELVI', 'SELVIA',
+  'SELVIANA', 'SEPTI', 'SEPTIAN', 'SEPTIANA', 'SEPTIANI', 'SEPTIANTO', 'SETIA', 'SETIADI',
+  'SETIAWAN', 'SETIAWATI', 'SETYO', 'SETYOWATI', 'SHAFIRA', 'SHAHAB', 'SHANIA', 'SHEILA',
+  'SHERLY', 'SHINTA', 'SHINTIA', 'SIDIK', 'SIGIT', 'SILVA', 'SILVI', 'SILVIA', 'SILVIANA',
+  'SIMON', 'SINAGA', 'SINTA', 'SINTIA', 'SISCA', 'SISKA', 'SISWANTO', 'SITI', 'SLAMET',
+  'SOFI', 'SOFIA', 'SOFIAN', 'SOFYAN', 'SOLEH', 'SOLEHA', 'SOLEHAH', 'SOLIHIN', 'SONI',
+  'SONIA', 'SONNY', 'SONY', 'SRI', 'STEFANI', 'STEFANUS', 'STELLA', 'STEPHANIE', 'STEPHEN',
   'STEVEN', 'SUARDI', 'SUCI', 'SUCIATI', 'SUDARMAN', 'SUDARSO', 'SUDARSONO', 'SUDRAJAT',
   'SUGENG', 'SUGIARTO', 'SUGIHARTO', 'SUGIONO', 'SUHADA', 'SUHARDI', 'SUHARNO', 'SUHARTI',
   'SUHARTO', 'SUHENDRA', 'SUHENDRI', 'SUHERMAN', 'SUKARNO', 'SUKMA', 'SUKMAWATI',
-  'SULAEMAN', 'SULAIMAN', 'SULASTRI', 'SULIS', 'SULISTIAWATI', 'SULISTYO',
+  'SULAEMAN', 'SULAIMAN', 'SULASTRI', 'SULIS', 'SULISTIAWATI', 'SULISTYO', 'SULISTYONO',
   'SUMARNI', 'SUMARNO', 'SUMARTINI', 'SUMARTO', 'SUMIATI', 'SUNARDI', 'SUNARNO', 'SUNARTI',
   'SUNARTO', 'SUPARDI', 'SUPARMAN', 'SUPRIADI', 'SUPRIATNA', 'SUPRIYADI', 'SUPRIYANTI',
   'SUPRIYANTO', 'SUPRIYONO', 'SURAHMAN', 'SURATMAN', 'SURYA', 'SURYADI', 'SURYANA',
@@ -308,6 +713,26 @@ function unsharpMaskGray(gray, width, height, amount = 0.65) {
   for (let i = 0; i < gray.length; i++) {
     const sharpened = gray[i] + amount * (gray[i] - blurred[i]);
     out[i] = Math.max(0, Math.min(255, Math.round(sharpened)));
+  }
+  return out;
+}
+
+// Dilasi tinta hitam 1px untuk menyambung garis tipis / cetak putus-putus pada KTP pudar
+function dilateBlack1px(binary, width, height) {
+  const out = new Uint8ClampedArray(binary);
+  for (let y = 1; y < height - 1; y++) {
+    const off = y * width;
+    for (let x = 1; x < width - 1; x++) {
+      if (
+        binary[off + x] === 0 ||
+        binary[off + x - 1] === 0 ||
+        binary[off + x + 1] === 0 ||
+        binary[off - width + x] === 0 ||
+        binary[off + width + x] === 0
+      ) {
+        out[off + x] = 0;
+      }
+    }
   }
   return out;
 }
@@ -601,7 +1026,6 @@ function locateIsolatedNikDigitsBox(leftStretched, width, height) {
     if (rStart !== -1 && xMax - rStart + 1 >= 2) runs.push([rStart, xMax]);
     if (runs.length < 4) continue;
 
-    // Gabungkan run berdekatan menjadi cluster kata/angka; pisahkan celah lebar antara "NIK", ":", dan 16 digit
     const clusters = [];
     let cur = [runs[0][0], runs[0][1], [runs[0]]];
     for (let i = 1; i < runs.length; i++) {
@@ -664,7 +1088,193 @@ function locateIsolatedNikDigitsBox(leftStretched, width, height) {
   return bestBox;
 }
 
-// Bangun 3 strip zoom 3.0x yang HANYA berisi 16 digit NIK dengan padding putih bersih
+// Analisis topologi lubang & kuadran pada 16 slot digit untuk membedakan pasangan OCR-A (6 vs 5, 9 vs 8, 0 vs 8)
+function inspectOcrASlotTopology(binary, width, height, x0, x1, y0, y1) {
+  const w = x1 - x0 + 1;
+  const h = y1 - y0 + 1;
+  if (w < 6 || h < 10) return null;
+
+  // Flood-fill dari tepi kotak digit untuk mencari piksel putih latar luar
+  const visited = new Uint8Array(w * h);
+  const queue = new Int32Array(w * h);
+  let head = 0;
+  let tail = 0;
+
+  function pushIfWhite(lx, ly) {
+    if (lx < 0 || lx >= w || ly < 0 || ly >= h) return;
+    const idx = ly * w + lx;
+    if (visited[idx]) return;
+    if (binary[(y0 + ly) * width + (x0 + lx)] === 255) {
+      visited[idx] = 1;
+      queue[tail++] = idx;
+    }
+  }
+
+  for (let lx = 0; lx < w; lx++) {
+    pushIfWhite(lx, 0);
+    pushIfWhite(lx, h - 1);
+  }
+  for (let ly = 0; ly < h; ly++) {
+    pushIfWhite(0, ly);
+    pushIfWhite(w - 1, ly);
+  }
+
+  while (head < tail) {
+    const cur = queue[head++];
+    const cx = cur % w;
+    const cy = (cur - cx) / w;
+    pushIfWhite(cx - 1, cy);
+    pushIfWhite(cx + 1, cy);
+    pushIfWhite(cx, cy - 1);
+    pushIfWhite(cx, cy + 1);
+  }
+
+  // Hitung komponen lubang tertutup (piksel putih yang tidak terhubung ke tepi luar)
+  const holes = [];
+  for (let ly = 1; ly < h - 1; ly++) {
+    for (let lx = 1; lx < w - 1; lx++) {
+      const idx = ly * w + lx;
+      if (!visited[idx] && binary[(y0 + ly) * width + (x0 + lx)] === 255) {
+        let area = 0;
+        let minY = ly;
+        let maxY = ly;
+        let qh = 0;
+        let qt = 0;
+        visited[idx] = 1;
+        queue[qt++] = idx;
+
+        while (qh < qt) {
+          const c = queue[qh++];
+          const px = c % w;
+          const py = (c - px) / w;
+          area++;
+          if (py < minY) minY = py;
+          if (py > maxY) maxY = py;
+
+          const neighbors = [
+            [px - 1, py],
+            [px + 1, py],
+            [px, py - 1],
+            [px, py + 1],
+          ];
+          for (const [nx, ny] of neighbors) {
+            if (nx < 0 || nx >= w || ny < 0 || ny >= h) continue;
+            const nIdx = ny * w + nx;
+            if (!visited[nIdx] && binary[(y0 + ny) * width + (x0 + nx)] === 255) {
+              visited[nIdx] = 1;
+              queue[qt++] = nIdx;
+            }
+          }
+        }
+
+        if (area >= Math.max(4, Math.round(w * h * 0.018))) {
+          holes.push({
+            area,
+            relTop: minY / h,
+            relBottom: maxY / h,
+            relCenterY: ((minY + maxY) * 0.5) / h,
+          });
+        }
+      }
+    }
+  }
+
+  // Hitung kepadatan tinta di kuadran kiri-bawah (y: 55%..85%, x: 0%..42%)
+  const llX1 = Math.max(1, Math.floor(w * 0.42));
+  const llY0 = Math.floor(h * 0.55);
+  const llY1 = Math.min(h - 1, Math.floor(h * 0.85));
+  let llBlack = 0;
+  let llTotal = 0;
+  for (let ly = llY0; ly <= llY1; ly++) {
+    for (let lx = 0; lx <= llX1; lx++) {
+      llTotal++;
+      if (binary[(y0 + ly) * width + (x0 + lx)] === 0) llBlack++;
+    }
+  }
+  const lowerLeftInk = llTotal > 0 ? llBlack / llTotal : 0;
+
+  return { holes, lowerLeftInk };
+}
+
+function refineNikWithSlotTopology(nik16, binary, width, height) {
+  if (!/^\d{16}$/.test(nik16) || !binary || width < 140 || height < 14) return '';
+
+  // Cari batas vertikal ink baris digit
+  let y0 = 0;
+  let y1 = height - 1;
+  while (y0 < height - 1) {
+    let cnt = 0;
+    for (let x = 0; x < width; x++) if (binary[y0 * width + x] === 0) cnt++;
+    if (cnt >= 6) break;
+    y0++;
+  }
+  while (y1 > y0) {
+    let cnt = 0;
+    for (let x = 0; x < width; x++) if (binary[y1 * width + x] === 0) cnt++;
+    if (cnt >= 6) break;
+    y1--;
+  }
+  const bandH = y1 - y0 + 1;
+  if (bandH < 12) return '';
+
+  // Segmentasi kolom per karakter berdasarkan proyeksi vertikal
+  const minColInk = Math.max(2, Math.round(bandH * 0.16));
+  const boxes = [];
+  let sx = -1;
+  for (let x = 0; x < width; x++) {
+    let cnt = 0;
+    for (let y = y0; y <= y1; y++) {
+      if (binary[y * width + x] === 0) cnt++;
+    }
+    if (cnt >= minColInk) {
+      if (sx === -1) sx = x;
+    } else if (sx !== -1) {
+      if (x - sx >= 2) boxes.push([sx, x - 1]);
+      sx = -1;
+    }
+  }
+  if (sx !== -1 && width - sx >= 2) boxes.push([sx, width - 1]);
+
+  // Harus tepat 16 slot karakter yang terpisah bersih agar aman digunakan
+  if (boxes.length !== 16) return '';
+
+  const chars = nik16.split('');
+  let changed = false;
+
+  for (let i = 0; i < 16; i++) {
+    const [bx0, bx1] = boxes[i];
+    const ch = chars[i];
+    if (ch !== '5' && ch !== '6' && ch !== '8' && ch !== '9' && ch !== '0') continue;
+
+    const topo = inspectOcrASlotTopology(binary, width, height, bx0, bx1, y0, y1);
+    if (!topo) continue;
+
+    const { holes, lowerLeftInk } = topo;
+    const hasTopHole = holes.some((hl) => hl.relCenterY < 0.48 && hl.relBottom < 0.62);
+    const hasBottomHole = holes.some((hl) => hl.relCenterY > 0.52 && hl.relTop > 0.38);
+    const hasFullHole = holes.some((hl) => hl.relTop < 0.35 && hl.relBottom > 0.65);
+
+    // 5 -> 6: Ada lubang di bagian bawah + batang vertikal kiri-bawah tebal
+    if ((ch === '5' || ch === '8') && !hasTopHole && hasBottomHole && lowerLeftInk >= 0.22) {
+      chars[i] = '6';
+      changed = true;
+    }
+    // 8 -> 9: Hanya ada 1 lubang di bagian atas + kiri-bawah kosong melompong
+    else if (ch === '8' && holes.length === 1 && hasTopHole && !hasBottomHole && lowerLeftInk <= 0.09) {
+      chars[i] = '9';
+      changed = true;
+    }
+    // 8 -> 0: Hanya ada 1 lubang penuh dari atas ke bawah
+    else if (ch === '8' && holes.length === 1 && hasFullHole) {
+      chars[i] = '0';
+      changed = true;
+    }
+  }
+
+  return changed ? chars.join('') : '';
+}
+
+// Bangun 4 strip zoom khusus 16 digit NIK (termasuk versi Anti-OCR-A Soft & Local Normalized)
 function buildZoomedNikStrips(leftStretched, width, height) {
   const detected = locateIsolatedNikDigitsBox(leftStretched, width, height);
   const box = detected || {
@@ -676,7 +1286,7 @@ function buildZoomedNikStrips(leftStretched, width, height) {
 
   const srcW = box.x1 - box.x0 + 1;
   const srcH = box.y1 - box.y0 + 1;
-  if (srcW < 150 || srcH < 14) return [];
+  if (srcW < 150 || srcH < 14) return { strips: [], binaryForTopology: null, topoW: 0, topoH: 0 };
 
   const subGray = new Uint8ClampedArray(srcW * srcH);
   for (let y = 0; y < srcH; y++) {
@@ -685,16 +1295,23 @@ function buildZoomedNikStrips(leftStretched, width, height) {
     }
   }
 
-  const sharpGray = unsharpMaskGray(subGray, srcW, srcH, 0.7);
-  const crispOtsu = applyOtsuThreshold(sharpGray, -6);
-  const softOtsu = applyOtsuThreshold(sharpGray, 6);
+  // Strip 1: Sharp Grayscale untuk cetakan tipis
+  const sharpGray = unsharpMaskGray(subGray, srcW, srcH, 0.65);
+  // Strip 2: Soft Anti-OCR-A Grayscale (melunakkan sudut tajam OCR-A agar terbaca seperti digit normal oleh LSTM)
+  const softAntiOcrAGray = gaussianSmooth3x3(gaussianSmooth3x3(subGray, srcW, srcH), srcW, srcH);
+  // Strip 3: Equalized Local Illumination Otsu (menyamakan bagian kiri yang kena kilau flash & kanan yang teduh)
+  const localNorm = normalizeIlluminationFlatField(subGray, srcW, srcH, Math.max(14, Math.round(srcH * 0.85)));
+  const equalizedOtsu = applyOtsuThreshold(localNorm, -4);
+  // Strip 4: Dilated Otsu untuk garis tipis terputus
+  const dilatedOtsu = dilateBlack1px(applyOtsuThreshold(sharpGray, -2), srcW, srcH);
 
-  const scale = 3.0;
-  const pad = 28;
-  const dstW = Math.round(srcW * scale) + pad * 2;
-  const dstH = Math.round(srcH * scale) + pad * 2;
+  function renderStrip(buffer, scale) {
+    const pad = 28;
+    const scaledW = Math.round(srcW * scale);
+    const scaledH = Math.round(srcH * scale);
+    const dstW = scaledW + pad * 2;
+    const dstH = scaledH + pad * 2;
 
-  function renderStrip(buffer) {
     const srcCanvas = document.createElement('canvas');
     srcCanvas.width = srcW;
     srcCanvas.height = srcH;
@@ -717,15 +1334,22 @@ function buildZoomedNikStrips(leftStretched, width, height) {
     dCtx.fillRect(0, 0, dstW, dstH);
     dCtx.imageSmoothingEnabled = true;
     dCtx.imageSmoothingQuality = 'high';
-    dCtx.drawImage(srcCanvas, pad, pad, Math.round(srcW * scale), Math.round(srcH * scale));
+    dCtx.drawImage(srcCanvas, pad, pad, scaledW, scaledH);
     return dstCanvas.toDataURL('image/png');
   }
 
-  return [
-    { label: 'NIK Strip Zoom (Sharp Gray)', url: renderStrip(sharpGray) },
-    { label: 'NIK Strip Zoom (Crisp Otsu)', url: renderStrip(crispOtsu) },
-    { label: 'NIK Strip Zoom (Soft Otsu)', url: renderStrip(softOtsu) },
-  ];
+  return {
+    strips: [
+      { label: 'NIK Strip (Anti-OCR-A Soft)', url: renderStrip(softAntiOcrAGray, 2.4), psm: '7' },
+      { label: 'NIK Strip (Anti-OCR-A Raw Line)', url: renderStrip(softAntiOcrAGray, 2.4), psm: '13' },
+      { label: 'NIK Strip (Equalized Otsu)', url: renderStrip(equalizedOtsu, 2.8), psm: '7' },
+      { label: 'NIK Strip (Sharp Gray)', url: renderStrip(sharpGray, 3.0), psm: '7' },
+      { label: 'NIK Strip (Dilated Stroke)', url: renderStrip(dilatedOtsu, 2.6), psm: '7' },
+    ],
+    binaryForTopology: equalizedOtsu,
+    topoW: srcW,
+    topoH: srcH,
+  };
 }
 
 function isPlausibleKtpBirthYear2(yy2) {
@@ -763,26 +1387,43 @@ export function isKnownIndonesianProvince(nik16) {
   return KNOWN_PROVINCE_CODES.has(parseInt(nik16.slice(0, 2), 10));
 }
 
-function applyHeaderGuidedProvinceRepair(nik16, headerProvCode = '') {
-  if (!/^\d{16}$/.test(nik16) || !/^\d{2}$/.test(headerProvCode)) return nik16;
-  const currentProv = nik16.slice(0, 2);
-  if (currentProv === headerProvCode) return nik16;
+function hammingDistance(a, b) {
+  if (!a || !b || a.length !== b.length) return 999;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) diff++;
+  }
+  return diff;
+}
 
-  const diffCount =
-    (currentProv[0] !== headerProvCode[0] ? 1 : 0) +
-    (currentProv[1] !== headerProvCode[1] ? 1 : 0);
+// Perbaiki 4 digit awal (PPKK) atau 2 digit awal (PP) menggunakan header Provinsi/Kabupaten/Kota
+// Hanya memperbaiki jika selisih 1 digit (agar KTP pindah domisili tidak tertimpa)
+function applyHeaderGuidedPrefixRepair(nik16, headerProvCode = '', headerKabCode = '') {
+  if (!/^\d{16}$/.test(nik16)) return nik16;
 
-  if (diffCount === 1) {
-    const repaired = headerProvCode + nik16.slice(2);
-    if (isValidIndonesianNIKStructure(repaired)) {
-      return repaired;
+  if (/^\d{4}$/.test(headerKabCode)) {
+    const curPrefix4 = nik16.slice(0, 4);
+    if (curPrefix4 !== headerKabCode && hammingDistance(curPrefix4, headerKabCode) === 1) {
+      const repaired = headerKabCode + nik16.slice(4);
+      if (isValidIndonesianNIKStructure(repaired)) {
+        return repaired;
+      }
+    }
+  }
+
+  if (/^\d{2}$/.test(headerProvCode)) {
+    const curProv2 = nik16.slice(0, 2);
+    if (curProv2 !== headerProvCode && hammingDistance(curProv2, headerProvCode) === 1) {
+      const repaired = headerProvCode + nik16.slice(2);
+      if (isValidIndonesianNIKStructure(repaired)) {
+        return repaired;
+      }
     }
   }
 
   return nik16;
 }
 
-// Perbaiki 1 digit lookalike HANYA jika kandidat awal tidak valid secara struktur Dukcapil
 function repairStructuralDigitConfusion(nik16) {
   if (!/^\d{16}$/.test(nik16)) return nik16;
   if (isValidIndonesianNIKStructure(nik16)) return nik16;
@@ -795,6 +1436,7 @@ function repairStructuralDigitConfusion(nik16) {
     '7': ['1', '2'],
     '8': ['6', '5', '3', '0'],
     '0': ['8'],
+    '9': ['8'],
   };
 
   let bestRepaired = nik16;
@@ -818,13 +1460,28 @@ function repairStructuralDigitConfusion(nik16) {
   return bestRepaired;
 }
 
-function extractProvinceCodeFromHeader(rawText) {
-  for (const entry of PROVINCE_NAME_TO_CODE) {
+function extractHeaderLocationCodes(rawText) {
+  let provCode = '';
+  let kabCode = '';
+
+  for (const entry of KABUPATEN_KOTA_TO_CODE) {
     if (entry.pattern.test(rawText)) {
-      return entry.code;
+      kabCode = entry.code;
+      provCode = entry.code.slice(0, 2);
+      break;
     }
   }
-  return '';
+
+  if (!provCode) {
+    for (const entry of PROVINCE_NAME_TO_CODE) {
+      if (entry.pattern.test(rawText)) {
+        provCode = entry.code;
+        break;
+      }
+    }
+  }
+
+  return { provCode, kabCode };
 }
 
 function buildExpectedNikDateParts(birthDate, gender) {
@@ -864,6 +1521,7 @@ function buildExpectedNikDateParts(birthDate, gender) {
 function scoreNikCandidate(
   nik16,
   headerProvCode,
+  headerKabCode,
   expectedDateCode,
   expectedMonthYear,
   expectedDayMod40,
@@ -874,10 +1532,15 @@ function scoreNikCandidate(
   if (isValidIndonesianNIKStructure(nik16)) score += 100;
   if (isKnownIndonesianProvince(nik16)) score += 40;
   if (isExplicitLine) score += 50;
-  if (headerProvCode && nik16.slice(0, 2) === headerProvCode) score += 110;
+
+  if (headerKabCode && nik16.slice(0, 4) === headerKabCode) {
+    score += 180;
+  } else if (headerProvCode && nik16.slice(0, 2) === headerProvCode) {
+    score += 110;
+  }
 
   if (expectedDateCode && nik16.slice(6, 12) === expectedDateCode) {
-    score += 160;
+    score += 190;
   } else {
     if (expectedMonthYear && nik16.slice(8, 12) === expectedMonthYear) score += 95;
     if (expectedDayMod40) {
@@ -898,6 +1561,7 @@ function scoreNikCandidate(
 function extractBestNikFromDigitStream(
   digitStream,
   headerProvCode = '',
+  headerKabCode = '',
   expectedDateCode = '',
   expectedMonthYear = '',
   expectedDayMod40 = '',
@@ -910,11 +1574,12 @@ function extractBestNikFromDigitStream(
 
   for (let i = 0; i <= digitStream.length - 16; i++) {
     const rawSub = digitStream.slice(i, i + 16);
-    const provRepaired = applyHeaderGuidedProvinceRepair(rawSub, headerProvCode);
-    const candidate = repairStructuralDigitConfusion(provRepaired);
+    const prefixRepaired = applyHeaderGuidedPrefixRepair(rawSub, headerProvCode, headerKabCode);
+    const candidate = repairStructuralDigitConfusion(prefixRepaired);
     const sc = scoreNikCandidate(
       candidate,
       headerProvCode,
+      headerKabCode,
       expectedDateCode,
       expectedMonthYear,
       expectedDayMod40,
@@ -934,12 +1599,13 @@ function extractBestNikFromDigitStream(
 function resolveBestNik(
   nikCandidates,
   headerProvCode = '',
+  headerKabCode = '',
   expectedDateCode = '',
   expectedMonthYear = '',
   expectedDayMod40 = ''
 ) {
   const validList = nikCandidates
-    .map((n) => applyHeaderGuidedProvinceRepair(n, headerProvCode))
+    .map((n) => applyHeaderGuidedPrefixRepair(n, headerProvCode, headerKabCode))
     .map((n) => repairStructuralDigitConfusion(n))
     .filter((n) => /^\d{16}$/.test(n));
 
@@ -950,56 +1616,45 @@ function resolveBestNik(
 
   pool.sort(
     (a, b) =>
-      scoreNikCandidate(b, headerProvCode, expectedDateCode, expectedMonthYear, expectedDayMod40, true) -
-      scoreNikCandidate(a, headerProvCode, expectedDateCode, expectedMonthYear, expectedDayMod40, true)
+      scoreNikCandidate(b, headerProvCode, headerKabCode, expectedDateCode, expectedMonthYear, expectedDayMod40, true) -
+      scoreNikCandidate(a, headerProvCode, headerKabCode, expectedDateCode, expectedMonthYear, expectedDayMod40, true)
   );
   const baseline = pool[0];
 
-  // Cek apakah baseline tidak tergeser (selaras dengan tanggal lahir atau kode provinsi)
-  const isAlignedWithDate =
-    (/^\d{6}$/.test(expectedDateCode) && baseline.slice(6, 12) === expectedDateCode) ||
-    (/^\d{4}$/.test(expectedMonthYear) && baseline.slice(8, 12) === expectedMonthYear);
-  const isAlignedWithProv =
-    /^\d{2}$/.test(headerProvCode) &&
-    (baseline[0] === headerProvCode[0] || baseline[1] === headerProvCode[1]);
-
   const chars = baseline.split('');
+
+  // 1. Kunci 4 digit PPKK (atau 2 digit PP) jika selaras atau selisih 1 digit lookalike dengan header KTP
+  if (/^\d{4}$/.test(headerKabCode) && hammingDistance(chars.slice(0, 4).join(''), headerKabCode) <= 1) {
+    const testPrefix = headerKabCode + chars.slice(4).join('');
+    if (isValidIndonesianNIKStructure(testPrefix)) {
+      for (let k = 0; k < 4; k++) chars[k] = headerKabCode[k];
+    }
+  } else if (/^\d{2}$/.test(headerProvCode) && hammingDistance(chars.slice(0, 2).join(''), headerProvCode) <= 1) {
+    const testProv = headerProvCode + chars.slice(2).join('');
+    if (isValidIndonesianNIKStructure(testProv)) {
+      chars[0] = headerProvCode[0];
+      chars[1] = headerProvCode[1];
+    }
+  }
+
+  // 2. Kunci 6 digit tanggal lahir (DDMMYY) secara langsung jika selisih <= 2 digit dengan Tempat/Tgl Lahir
+  if (/^\d{6}$/.test(expectedDateCode) && hammingDistance(chars.slice(6, 12).join(''), expectedDateCode) <= 2) {
+    const testWithDate = chars.slice(0, 6).join('') + expectedDateCode + chars.slice(12).join('');
+    if (isValidIndonesianNIKStructure(testWithDate)) {
+      for (let k = 6; k <= 11; k++) chars[k] = expectedDateCode[k - 6];
+    }
+  } else if (/^\d{4}$/.test(expectedMonthYear) && hammingDistance(chars.slice(8, 12).join(''), expectedMonthYear) <= 1) {
+    const testWithMy = chars.slice(0, 8).join('') + expectedMonthYear + chars.slice(12).join('');
+    if (isValidIndonesianNIKStructure(testWithMy)) {
+      for (let k = 8; k <= 11; k++) chars[k] = expectedMonthYear[k - 8];
+    }
+  }
+
+  // 3. Voting berbobot untuk digit kecamatan (4-5) dan nomor urut (12-15)
   for (let k = 0; k < 16; k++) {
-    if (k < 2 && /^\d{2}$/.test(headerProvCode) && (isAlignedWithDate || isAlignedWithProv)) {
-      const testProv = headerProvCode + chars.slice(2).join('');
-      if (isValidIndonesianNIKStructure(testProv)) {
-        chars[k] = headerProvCode[k];
-        continue;
-      }
-    }
-
-    if (
-      k >= 6 &&
-      k <= 11 &&
-      /^\d{6}$/.test(expectedDateCode) &&
-      baseline.slice(6, 12) === expectedDateCode
-    ) {
-      chars[k] = expectedDateCode[k - 6];
+    if (k < 4 && /^\d{4}$/.test(headerKabCode) && chars.slice(0, 4).join('') === headerKabCode) continue;
+    if (k >= 6 && k <= 11 && /^\d{6}$/.test(expectedDateCode) && chars.slice(6, 12).join('') === expectedDateCode) {
       continue;
-    }
-
-    if (k >= 8 && k <= 11 && /^\d{4}$/.test(expectedMonthYear)) {
-      const testWithMy = chars.slice(0, 8).concat(expectedMonthYear.split(''), chars.slice(12)).join('');
-      if (isValidIndonesianNIKStructure(testWithMy)) {
-        chars[k] = expectedMonthYear[k - 8];
-        continue;
-      }
-    }
-
-    if (k >= 6 && k <= 7 && /^\d{2}$/.test(expectedDayMod40)) {
-      const curDay = parseInt(chars[6] + chars[7], 10);
-      const isFemale = curDay > 40;
-      const targetDayStr = String(parseInt(expectedDayMod40, 10) + (isFemale ? 40 : 0)).padStart(2, '0');
-      const testWithDay = chars.slice(0, 6).concat(targetDayStr.split(''), chars.slice(8)).join('');
-      if (isValidIndonesianNIKStructure(testWithDay)) {
-        chars[k] = targetDayStr[k - 6];
-        continue;
-      }
     }
 
     const votes = new Map();
@@ -1007,6 +1662,7 @@ function resolveBestNik(
       const w = scoreNikCandidate(
         cand,
         headerProvCode,
+        headerKabCode,
         expectedDateCode,
         expectedMonthYear,
         expectedDayMod40,
@@ -1466,8 +2122,8 @@ async function buildKtpPasses(source) {
   const leftOtsu = applyOtsuThreshold(leftStretched, 2);
   const leftOtsuUrl = grayToCanvasDataUrl(leftOtsu, leftBlock.width, leftBlock.height);
 
-  // Pass 2B: 3 Strip Zoom 3.0x terisolasi khusus 16 digit NIK
-  const nikZoomStrips = buildZoomedNikStrips(leftStretched, leftBlock.width, leftBlock.height);
+  // Pass 2B: Strip Zoom khusus 16 digit NIK + matriks binar untuk analisis topologi
+  const nikZoomData = buildZoomedNikStrips(leftStretched, leftBlock.width, leftBlock.height);
 
   // Pass 3: Value-Column Crop
   const valCol = extractMaxRgbFromCard(0.235, 0.195, 0.47, 0.74, 1150, false, 24);
@@ -1484,7 +2140,7 @@ async function buildKtpPasses(source) {
   return {
     leftBlockUrl,
     leftOtsuUrl,
-    nikZoomStrips,
+    nikZoomData,
     valueColumnUrl,
     rotatedUrl,
   };
@@ -1691,14 +2347,14 @@ function cleanAlphaField(str, enableNameDictionarySplit = false) {
 
 function containsKtpLabelWord(str) {
   const upper = (str || '').toUpperCase();
-  return /\b(?:NIK|NAMA|NARNA|SAMA|TEMPAT|TORMPAT|TOMPAT|TAMPAT|LAHIR|LAHLR|LAHE|LAHER|LAHR|LHIR|TANGGAL|TGL|TGI|JENIS|KELAMIN|GOL|DARAH|ALAMAT|ALARNAT|AIAMAT|DESA|KECAMATAN|AGAMA|STATUS|PERKAWINAN|PEKERJAAN|KEWARGANEGARAAN|BERLAKU|SEUMUR|HIDUP|PROVINSI|KABUPATEN|KOTA|WNI)\b/.test(
+  return /\b(?:NIK|NAMA|NARNA|SAMA|TEMPAT|TORMPAT|TOMPAT|TAMPAT|LAHIR|LAHLR|LAHE|LAHER|LAHR|LHIR|TANGGAL|TGL|TGI|JENIS|KELAMIN|GOL|DARAH|ALAMAT|ALARNAT|AIAMAT|DESA|KECAMATAN|AGAMA|KEPERCAYAAN|STATUS|PERKAWINAN|PEKERJAAN|KEWARGANEGARAAN|BERLAKU|SEUMUR|HIDUP|PROVINSI|KABUPATEN|KOTA|WNI)\b/.test(
     upper
   );
 }
 
 function containsPlaceOrCityWord(str) {
   const upper = (str || '').toUpperCase();
-  return /\b(?:BALIKPAPAN|BATAM|KOTABATAM|SERASAN|JAKARTA|BANDUNG|SURABAYA|MEDAN|MAKASSAR|SEMARANG|PALEMBANG|PEKANBARU|DENPASAR|YOGYAKARTA|SOLO|SURAKARTA|MALANG|BOGOR|DEPOK|TANGERANG|BEKASI|PONTIANAK|SAMARINDA|BANJARMASIN|MANADO|PALU|KENDARI|AMBON|JAYAPURA|KUPANG|MATARAM|SERANG|CILEGON|TANGERANG\s*SELATAN)\b/.test(
+  return /\b(?:BALIKPAPAN|BATAM|KOTABATAM|SERASAN|JAKARTA|BANDUNG|SURABAYA|MEDAN|MAKASSAR|SEMARANG|PALEMBANG|PEKANBARU|DENPASAR|YOGYAKARTA|SOLO|SURAKARTA|MALANG|BOGOR|DEPOK|TANGERANG|BEKASI|PONTIANAK|SAMARINDA|BANJARMASIN|MANADO|PALU|KENDARI|AMBON|JAYAPURA|KUPANG|MATARAM|SERANG|CILEGON|TANGERANG\s*SELATAN|KEDIRI|LEBAK)\b/.test(
     upper
   );
 }
@@ -1811,7 +2467,7 @@ function extractKtpBirthInfo(lines) {
     ttlLineIdx = i;
     const val = m[1].trim();
     const dateMatch = val.match(
-      /[,;./]?\s*([0-3OolI]\d)\s*[-/. ]\s*([01OolI]\d)\s*[-/. ]\s*((?:19|20)[0-9OolI]{2})/
+      /[,;./]?\s*([0-3OolI]\d)\s*[-/.=~—–_\s]+\s*([01OolI]\d)\s*[-/.=~—–_\s]+\s*((?:19|20)[0-9OolI]{2})/
     );
 
     if (dateMatch) {
@@ -1823,7 +2479,7 @@ function extractKtpBirthInfo(lines) {
       }
     }
 
-    const partialDateMatch = val.match(/[,;./]?\s*\d{2}\s*[-/.]\s*\d{2}/);
+    const partialDateMatch = val.match(/[,;./]?\s*\d{2}\s*[-/.=~—–_]\s*\d{2}/);
     const rawPlace = partialDateMatch ? val.slice(0, partialDateMatch.index) : val;
     const birthPlace = cleanBirthPlaceValue(rawPlace);
     if (birthPlace && birthPlace.length >= 3 && !containsKtpLabelWord(birthPlace)) {
@@ -1834,7 +2490,7 @@ function extractKtpBirthInfo(lines) {
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
     const pattern = line.match(
-      /([A-Za-z:;=\-.|/][A-Za-z\s:;=|.'/-]{2,45})[,;./]\s*([0-3OolI]\d)\s*[-/. ]\s*([01OolI]\d)\s*[-/. ]\s*((?:19|20)[0-9OolI]{2})/
+      /([A-Za-z:;=\-.|/][A-Za-z\s:;=|.'/-]{2,45})[,;./]\s*([0-3OolI]\d)\s*[-/.=~—–_\s]+\s*([01OolI]\d)\s*[-/.=~—–_\s]+\s*((?:19|20)[0-9OolI]{2})/
     );
     if (!pattern) continue;
 
@@ -2040,7 +2696,7 @@ function extractKtpAddress(lines, isValueColumnCrop = false) {
 
     if (
       alamatIdx !== -1 &&
-      /(?:^|[^A-Za-z])(?:Agama|Status|Perkawinan|Pekerjaan|Kewarganegaraan|Berlaku|ISLAM|KRISTEN|CHRISTIAN|KATOLIK|HINDU|BUDDHA|KONGHUCU|KAWIN|BELUM|CERAI)\b/i.test(
+      /(?:^|[^A-Za-z])(?:Agama|Kepercayaan|Status|Perkawinan|Pekerjaan|Kewarganegaraan|Berlaku|ISLAM|KRISTEN|CHRISTIAN|KATOLIK|HINDU|BUDDHA|KONGHUCU|KAWIN|BELUM|CERAI)\b/i.test(
         line
       )
     ) {
@@ -2183,11 +2839,14 @@ function extractKtpOccupation(lines) {
 function parseKtpFieldsFromText(
   rawText,
   knownHeaderProvCode = '',
+  knownHeaderKabCode = '',
   knownDateParts = { expectedDateCode: '', expectedMonthYear: '', expectedDayMod40: '' },
   isValueColumnCrop = false
 ) {
   const lines = rawText.split('\n').map((l) => l.trim()).filter(Boolean);
-  const headerProvCode = extractProvinceCodeFromHeader(rawText) || knownHeaderProvCode;
+  const { provCode, kabCode } = extractHeaderLocationCodes(rawText);
+  const headerProvCode = provCode || knownHeaderProvCode;
+  const headerKabCode = kabCode || knownHeaderKabCode;
 
   const { birthPlace, birthDate, ttlLineIdx } = extractKtpBirthInfo(lines);
   const gender = extractKtpGender(lines);
@@ -2222,6 +2881,7 @@ function parseKtpFieldsFromText(
       const { valid, fallback, score } = extractBestNikFromDigitStream(
         joined,
         headerProvCode,
+        headerKabCode,
         effectiveDateParts.expectedDateCode,
         effectiveDateParts.expectedMonthYear,
         effectiveDateParts.expectedDayMod40,
@@ -2250,6 +2910,7 @@ function parseKtpFieldsFromText(
     const { valid, fallback, score } = extractBestNikFromDigitStream(
       joined,
       headerProvCode,
+      headerKabCode,
       effectiveDateParts.expectedDateCode,
       effectiveDateParts.expectedMonthYear,
       effectiveDateParts.expectedDayMod40,
@@ -2279,6 +2940,7 @@ function parseKtpFieldsFromText(
     nik: bestValidNik || fallback16 || '',
     nikScore: bestNikScore,
     headerProvCode,
+    headerKabCode,
     dateParts: effectiveDateParts,
     customerName,
     nameScore,
@@ -2385,7 +3047,7 @@ export async function extractTextFromImage(imageSource, mode = 'rekening', onPro
       const {
         leftBlockUrl,
         leftOtsuUrl,
-        nikZoomStrips,
+        nikZoomData,
         valueColumnUrl,
         rotatedUrl,
       } = await buildKtpPasses(imageSource);
@@ -2400,6 +3062,7 @@ export async function extractTextFromImage(imageSource, mode = 'rekening', onPro
         occupation: '',
       };
       let headerProvCode = '';
+      let headerKabCode = '';
       let knownDateParts = { expectedDateCode: '', expectedMonthYear: '', expectedDayMod40: '' };
       const nikCandidates = [];
       const nameCandidates = [];
@@ -2436,10 +3099,14 @@ export async function extractTextFromImage(imageSource, mode = 'rekening', onPro
         const parsed = parseKtpFieldsFromText(
           data.text || '',
           headerProvCode,
+          headerKabCode,
           knownDateParts,
           pass.isValueCol
         );
 
+        if (parsed.headerKabCode && !headerKabCode) {
+          headerKabCode = parsed.headerKabCode;
+        }
         if (parsed.headerProvCode && !headerProvCode) {
           headerProvCode = parsed.headerProvCode;
         }
@@ -2477,10 +3144,10 @@ export async function extractTextFromImage(imageSource, mode = 'rekening', onPro
         }
       }
 
-      for (const strip of nikZoomStrips) {
+      for (const strip of nikZoomData.strips) {
         try {
           await worker.setParameters({
-            tessedit_pageseg_mode: '7',
+            tessedit_pageseg_mode: strip.psm || '7',
             tessedit_char_whitelist: '0123456789',
           });
           const { data } = await worker.recognize(strip.url);
@@ -2489,12 +3156,27 @@ export async function extractTextFromImage(imageSource, mode = 'rekening', onPro
           const { valid } = extractBestNikFromDigitStream(
             stream,
             headerProvCode,
+            headerKabCode,
             knownDateParts.expectedDateCode,
             knownDateParts.expectedMonthYear,
             knownDateParts.expectedDayMod40,
             true
           );
-          if (valid) nikCandidates.push(valid);
+          if (valid) {
+            nikCandidates.push(valid);
+            if (nikZoomData.binaryForTopology) {
+              const topoRefined = refineNikWithSlotTopology(
+                valid,
+                nikZoomData.binaryForTopology,
+                nikZoomData.topoW,
+                nikZoomData.topoH
+              );
+              if (topoRefined && isValidIndonesianNIKStructure(topoRefined)) {
+                nikCandidates.push(topoRefined);
+                nikCandidates.push(topoRefined);
+              }
+            }
+          }
         } catch (_e) {
           // Abaikan jika gagal
         }
@@ -2506,6 +3188,7 @@ export async function extractTextFromImage(imageSource, mode = 'rekening', onPro
       best.nik = resolveBestNik(
         nikCandidates,
         headerProvCode,
+        headerKabCode,
         finalDateParts.expectedDateCode || knownDateParts.expectedDateCode,
         finalDateParts.expectedMonthYear || knownDateParts.expectedMonthYear,
         finalDateParts.expectedDayMod40 || knownDateParts.expectedDayMod40
