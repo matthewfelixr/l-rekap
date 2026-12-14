@@ -597,7 +597,7 @@ export default function App() {
                   inputMode="numeric"
                   value={ocrValue}
                   onChange={(e) => setOcrValue(e.target.value.replace(/\D/g, ''))}
-                  placeholder="Contoh: 1210014980498"
+                  placeholder="Contoh: 12***********"
                   className={`w-full px-3.5 py-2.5 pr-9 rounded-xl border font-mono text-sm font-bold text-slate-900 focus:outline-none ${
                     duplicateByAccount
                       ? 'border-red-500 bg-red-50/60 focus:border-red-600'
