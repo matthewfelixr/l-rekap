@@ -1689,6 +1689,7 @@ function grayToCanvasDataUrl(gray, width, height) {
 }
 
 function loadImageElement(source) {
+  if (source?.tagName === 'IMG' || source?.tagName === 'CANVAS') return Promise.resolve(source);
   return new Promise((resolve, reject) => {
     const img = new Image();
     const isBlob = source instanceof Blob;
@@ -1958,6 +1959,30 @@ function detectKtpCardBounds(canvas) {
   };
 }
 
+// Locate the card on a small preview, then read pixels from the original photo.
+async function prepareMobileKtp(source) {
+  const image=await loadImageElement(source);
+  const width=image.width,height=image.height;
+  if(!width||!height)throw new Error('Invalid KTP image');
+  const scale=Math.min(1,900/Math.max(width,height));
+  const thumb=document.createElement('canvas');
+  thumb.width=Math.max(1,Math.round(width*scale));thumb.height=Math.max(1,Math.round(height*scale));
+  thumb.getContext('2d').drawImage(image,0,0,thumb.width,thumb.height);
+  const b=detectKtpCardBounds(thumb), ratio=b.w/b.h;
+  const fx=width/thumb.width,fy=height/thumb.height;
+  // Do not trust a full-frame fallback, edge-clipped rectangle or implausible aspect ratio.
+  if(ratio<1.40||ratio>1.85||b.x<3||b.y<3||b.x+b.w>thumb.width-3||b.y+b.h>thumb.height-3||
+     b.w*b.h>thumb.width*thumb.height*.85||b.w*fx<650||b.h*fy<380)return {original:image,source:image,cropped:false};
+  const padX=b.w*.065,padY=b.h*.065;
+  const x=Math.max(0,Math.floor((b.x-padX)*fx)),y=Math.max(0,Math.floor((b.y-padY)*fy));
+  const right=Math.min(width,Math.ceil((b.x+b.w+padX)*fx)),bottom=Math.min(height,Math.ceil((b.y+b.h+padY)*fy));
+  const w=right-x,h=bottom-y,resize=Math.min(1,2400/Math.max(w,h));
+  const c=document.createElement('canvas');c.width=Math.round(w*resize);c.height=Math.round(h*resize);
+  const ctx=c.getContext('2d');ctx.imageSmoothingEnabled=true;ctx.imageSmoothingQuality='high';
+  ctx.drawImage(image,x,y,w,h,0,0,c.width,c.height);
+  return {original:image,source:c,cropped:true};
+}
+
 export async function cropKtpCardImage(source) {
   try {
     const img = await loadImageElement(source);
@@ -2114,10 +2139,12 @@ async function buildKtpPasses(source) {
   const identityBandUrl = grayToCanvasDataUrl(idStretched, identityBand.width, identityBand.height);
 
   // Pass 4: Rotasi 90 derajat (hanya dipakai jika foto memang terbalik/vertikal)
-  const rot = extractMaxRgbFromCard(0, 0, 1, 1, 1250, true, 0);
-  const rotFlat = normalizeIlluminationFlatField(rot.cleanGray, rot.width, rot.height, 34);
-  const rotStretched = stretchContrast(rotFlat, 0.01, 0.86);
-  const rotatedUrl = grayToCanvasDataUrl(rotStretched, rot.width, rot.height);
+  const getRotatedUrl = () => {
+    const rot = extractMaxRgbFromCard(0, 0, 1, 1, 1250, true, 0);
+    const rotFlat = normalizeIlluminationFlatField(rot.cleanGray, rot.width, rot.height, 34);
+    const rotStretched = stretchContrast(rotFlat, 0.01, 0.86);
+    return grayToCanvasDataUrl(rotStretched, rot.width, rot.height);
+  };
 
   return {
     leftBlockUrl,
@@ -2125,7 +2152,7 @@ async function buildKtpPasses(source) {
     nikZoomData,
     valueColumnUrl,
     identityBandUrl,
-    rotatedUrl,
+    getRotatedUrl,
   };
 }
 
@@ -3103,27 +3130,57 @@ function parseRekeningFromText(rawText) {
   };
 }
 
-export async function extractTextFromImage(imageSource, mode = 'rekening', onProgress) {
+export async function extractTextFromImage(imageSource, mode = 'rekening', onProgress, options = {}) {
   let worker = null;
+  let prepared = null;
+  let progress = 0;
+  const report = (p, stage) => { progress=Math.max(progress,Math.min(99,Math.round(p))); onProgress?.(progress,stage); };
   try {
     const localAssets=new URL(import.meta.env.BASE_URL+'ocr-assets/'+OCR_ASSET_VERSION+'/tess/',location.origin).href;
-    worker = await createWorker('eng', 1, {
+    if(mode==='ktp'){
+      report(4,'Mempersiapkan foto');
+      prepared=options.camera?await prepareMobileKtp(imageSource):{original:await loadImageElement(imageSource),cropped:false};
+      prepared.source ||= prepared.original;
+      report(8,'Memuat OCR engine');
+    }
+    const workerPromise = createWorker('eng', 1, {
       workerPath: localAssets+'worker.min.js',
       corePath: localAssets+'core/',
       langPath: localAssets+'lang/',
       workerBlobURL: false,
       cachePath: OCR_CACHE_PATH,
       logger: (m) => {
-        if (m.status === 'recognizing text' && onProgress) {
+        if (mode !== 'ktp' && m.status === 'recognizing text' && onProgress) {
           onProgress(Math.round(m.progress * 100));
         }
       },
     });
 
     if (mode === 'ktp') {
+      // A failed or stalled initialization must not prevent the independent ONNX engine.
+      let timer, expired=false;
+      try {
+        worker=await Promise.race([workerPromise,new Promise((_,reject)=>{
+          timer=setTimeout(()=>{expired=true;reject(new Error('OCR initialization timeout'));},45000);
+        })]);
+      } finally {
+        clearTimeout(timer);
+        if(expired)workerPromise.then(w=>w.terminate()).catch(()=>{});
+      }
       console.info('[L-Rekap OCR '+APP_RELEASE+'] Tesseract initialized');
-      return await extractKtpV2(worker, imageSource);
+      report(15,'Memproses gambar KTP');
+      const primary=prepared.cropped?(p,label)=>report(15+p*.74,label):(p,label)=>report(15+p*.83,label);
+      let result=await extractKtpV2(worker,prepared.source,primary);
+      // A suspicious or incomplete crop never replaces the proven original-image pipeline.
+      if(prepared.cropped&&(!result.nik||!result.customerName||!result.birthDate||
+          result.warnings.some(w=>/NIK|Nama|Tanggal lahir|model lokal/i.test(w)))){
+        report(89,'Memeriksa ulang foto asli');
+        result=await extractKtpV2(worker,prepared.original,(p,label)=>report(89+p*.09,'Foto asli: '+label),false);
+      }
+      report(99,'Menyelesaikan hasil');
+      return result;
     }
+    worker=await workerPromise;
 
     const { primaryUrl, secondaryUrl } = await prepareImagesForOCR(imageSource, mode);
 
@@ -3161,22 +3218,23 @@ export async function extractTextFromImage(imageSource, mode = 'rekening', onPro
 
     return '';
   } catch (error) {
-    console.error('OCR Error:', error);
     if (mode === 'ktp') {
-      return {
-        nik: '',
-        customerName: '',
-        birthPlace: '',
-        birthDate: '',
-        gender: '',
-        address: '',
-        occupation: '',
-      };
+      console.warn('[L-Rekap OCR '+APP_RELEASE+'] Tesseract pipeline failed; trying ONNX independently');
+      const result={nik:'',customerName:'',birthPlace:'',birthDate:'',gender:'',address:'',occupation:'',warnings:['Tesseract tidak berhasil; periksa hasil model lokal dengan foto asli.']};
+      report(90,'Mencoba model OCR lokal');
+      try{
+        await v3LocalEnhance(prepared?.source||imageSource,result,{});
+        if(result.nik&&!isValidIndonesianNIKStructure(result.nik))result.nik='';
+        if(result.nik&&result.birthDate&&!v24DateMatchesNik(result.birthDate,result.nik))result.warnings.push('NIK dan tanggal lahir berbeda; periksa keduanya.');
+      }catch{result.warnings.push('Model OCR lokal juga gagal; isi manual atau foto ulang.');}
+      report(99,'Menyelesaikan hasil');
+      return result;
     }
+    console.error('OCR Error:', error);
     return mode === 'rekening' ? { accountNumber: '', detectedProduct: '' } : '';
   } finally {
     if (worker) {
-      await worker.terminate();
+      try { await worker.terminate(); } catch { /* do not discard a completed OCR result */ }
     }
   }
 }
@@ -3272,13 +3330,16 @@ async function v2Focus(worker,url,line,field) {
   }
   return out;
 }
-async function extractKtpV2(worker,imageSource) {
+async function extractKtpV2(worker,imageSource,report=()=>{},allowFast=true) {
+  report(2,'Menyiapkan potongan teks');
   const p=await buildKtpPasses(imageSource);
+  report(12,'Membaca identitas');
   const best={nik:'',customerName:'',birthPlace:'',birthDate:'',gender:'',address:'',occupation:'',warnings:[]};
   const evidence=[], targets={}, digitSources=[], other={birthPlace:[],gender:[],address:[],occupation:[]};
   const passes=[['gray',p.leftBlockUrl,false],['binary',p.leftOtsuUrl,false],['identity',p.identityBandUrl,false],['values',p.valueColumnUrl,true]];
-  for(const [family,url,isValue] of passes) {
+  for(const [index,[family,url,isValue]] of passes.entries()) {
     if(!url) continue;
+    report(13+index*7,'Membaca identitas ('+(index+1)+'/'+passes.length+')');
     await worker.setParameters({tessedit_pageseg_mode:'6',tessedit_char_whitelist:'',preserve_interword_spaces:'1'});
     const {data}=await worker.recognize(url);
     for(const hit of v2Read(data)) {
@@ -3291,11 +3352,39 @@ async function extractKtpV2(worker,imageSource) {
       for(const key of Object.keys(other)) if(parsed[key]) other[key].push({value:parsed[key],conf:data.confidence??0});
     }
   }
-  if(!evidence.length && p.rotatedUrl) {
+  if(!evidence.length && p.getRotatedUrl) {
+    const rotatedUrl=p.getRotatedUrl();
     await worker.setParameters({tessedit_pageseg_mode:'3',tessedit_char_whitelist:''});
-    const {data}=await worker.recognize(p.rotatedUrl);
-    for(const hit of v2Read(data)) {if(hit.value)evidence.push({...hit,family:'rotated'});if(hit.line?.bbox)targets[hit.field]={...hit,url:p.rotatedUrl};}
+    const {data}=await worker.recognize(rotatedUrl);
+    for(const hit of v2Read(data)) {if(hit.value)evidence.push({...hit,family:'rotated'});if(hit.line?.bbox)targets[hit.field]={...hit,url:rotatedUrl};}
   }
+  // Fast path only when multiple Tesseract passes AND independent ONNX agree exactly.
+  // Single-word names and any ambiguous evidence retain the full recovery path.
+  if(allowFast){
+    const probe={...best,warnings:[]};
+    for(const field of Object.keys(V2_LABELS))probe[field]=v2Pick(evidence,field);
+    const strong=Object.keys(V2_LABELS).every(field=>{
+      const rows=evidence.filter(r=>r.field===field&&r.value);
+      return probe[field]&&rows.every(r=>r.value===probe[field])&&
+        new Set(rows.filter(r=>r.conf>=80).map(r=>r.family)).size>=2;
+    });
+    if(strong&&probe.customerName.includes(' ')&&isValidIndonesianNIKStructure(probe.nik)&&v24DateMatchesNik(probe.birthDate,probe.nik)){
+      report(41,'Memverifikasi identitas dengan model lokal');
+      try{
+        const verified=await v3LocalEnhance(imageSource,probe,{});
+        if(verified===3&&!probe.warnings.length){
+          for(const [key,arr] of Object.entries(other)){
+            const sorted=arr.sort((a,b)=>arr.filter(x=>x.value===b.value).length-arr.filter(x=>x.value===a.value).length||b.conf-a.conf);
+            probe[key]=v2Norm(sorted[0]?.value).replace(/^[*|:;=_~]+\s*|\s*[*|:;=_~]+$/g,'').replace(/\s+/g,' ');
+          }
+          console.info('[L-Rekap OCR '+APP_RELEASE+'] Verified fast path');
+          report(100,'Identitas terverifikasi');
+          return probe;
+        }
+      }catch{/* retain the full recovery path */}
+    }
+  }
+  report(45,'Memeriksa digit NIK');
   for(const strip of (p.nikZoomData?.strips||[])) {
     try {
       await worker.setParameters({tessedit_pageseg_mode:strip.psm||'7',tessedit_char_whitelist:'0123456789',preserve_interword_spaces:'1'});
@@ -3308,6 +3397,7 @@ async function extractKtpV2(worker,imageSource) {
       }
     } catch { /* other passes remain available */ }
   }
+  report(55,'Memverifikasi field utama');
   for(const field of Object.keys(V2_LABELS)) {
     if(!v2Pick(evidence,field) && targets[field]) {
       try { evidence.push(...await v2Focus(worker,targets[field].url,targets[field].line,field)); } catch { /* leave unresolved */ }
@@ -3317,6 +3407,7 @@ async function extractKtpV2(worker,imageSource) {
   if(!best.nik) {
     try { best.nik=await v2ResolveDigits(worker,evidence,digitSources); } catch { /* leave unresolved */ }
   }
+  report(65,'Memulihkan hasil yang belum terbaca');
   const missing=['nik','customerName','birthDate'].filter(key=>!best[key]);
   if(missing.length) {
     try { evidence.push(...await v22Recover(worker,imageSource,missing)); } catch { /* existing evidence remains */ }
@@ -3333,8 +3424,11 @@ async function extractKtpV2(worker,imageSource) {
   }
   // V2.3: recover missing NIK and restore name spacing from original pixels.
   const v24Context={scans:[]};
+  report(75,'Memeriksa digit dan spasi nama');
   try { await v23Enhance(worker,imageSource,evidence,best,v24Context); } catch { /* retain V2.2 output */ }
+  report(84,'Memperjelas karakter yang meragukan');
   try { await v24Enhance(worker,imageSource,evidence,best,v24Context); } catch { /* retain V2.3 output */ }
+  report(92,'Verifikasi model OCR lokal');
   try { await v3LocalEnhance(imageSource,best,v24Context); } catch { console.warn('[L-Rekap OCR '+APP_RELEASE+'] Local model failed; Tesseract fallback'); best.warnings.push('Model OCR lokal belum tersedia; menggunakan Tesseract lokal.'); }
   best.warnings=[...new Set(best.warnings)];
   if(best.nik && !isValidIndonesianNIKStructure(best.nik)) best.warnings.push('Struktur NIK tidak sesuai; periksa foto asli.');
@@ -3347,6 +3441,7 @@ async function extractKtpV2(worker,imageSource) {
     best[key]=v2Norm(sorted[0]?.value).replace(/^[*|:;=_~]+\s*|\s*[*|:;=_~]+$/g,'').replace(/\s+/g,' ');
   }
   for(const [key,label] of [['nik','NIK'],['customerName','Nama'],['birthDate','Tanggal lahir']]) if(!best[key]) best.warnings.push(`${label} belum cukup konsisten; isi atau periksa manual.`);
+  report(100,'Hasil pembacaan siap');
   return best;
 }
 
@@ -3931,6 +4026,7 @@ async function v3LocalEnhance(source,best,context){
   const rows=await localModelRead(c,card);
   console.info('[L-Rekap OCR '+APP_RELEASE+'] Local model inference completed', { rows: rows.length });
   const pool={nik:[],customerName:[],birthDate:[]};
+  let verified=0;
   for(const r of rows){
     const text=String(r.text||'').trim(), parent=String(r.rowText||text).trim();
     const confidence=Number(r.confidence)||0;
@@ -3946,8 +4042,9 @@ async function v3LocalEnhance(source,best,context){
     const candidates=[...new Map(pool[field].sort((a,b)=>a.confidence-b.confidence).map(r=>[r.value,r])).values()].sort((a,b)=>b.confidence-a.confidence);
     const a=candidates[0];if(!a)continue;
     if(candidates.length>1){best.warnings.push(label+' memiliki konflik pembacaan model lokal; periksa foto asli.');continue;}
-    if(best[field]===a.value)continue;
+    if(best[field]===a.value){if(a.confidence>=(field==='nik'?.94:.90))verified++;continue;}
     if(!best[field]&&a.confidence>=.85){best[field]=a.value;best.warnings.push(label+' hasil model lokal; cocokkan dengan foto asli.');}
     else if(best[field])best.warnings.push(label+' berbeda antara model lokal dan Tesseract; periksa foto asli.');
   }
+  return verified;
 }
