@@ -88,11 +88,11 @@ export async function localModelRead(src,card){
   const band=boxes.filter(b=>b.x+b.w/2<c.x+c.w*.79&&b.y+b.h/2>c.y+c.h*.08&&b.y+b.h/2<c.y+c.h*.48);
   for(const row of rows(band).slice(0,12)){
     const b=union(row.boxes);if(b.w<12||b.h<5)continue;
-    const r=await recognize(m,src,b);found.push({...r,box:b,kind:'row'});
+    const r=await recognize(m,src,b);found.push({...r,box:b,kind:'row',nikBand:b.y+b.h/2>c.y+c.h*.12&&b.y+b.h/2<c.y+c.h*.28});
     // Read the value-only line in addition to the complete row. This can recover a missed label.
     const value=row.boxes.filter(x=>x.x>=c.x+c.w*.23);
     if(value.length&&value.length<row.boxes.length){
-      const vb=union(value),v=await recognize(m,src,vb);found.push({...v,box:vb,kind:'value',rowText:r.text});
+      const vb=union(value),v=await recognize(m,src,vb);found.push({...v,box:vb,kind:'value',rowText:r.text,nikBand:vb.y+vb.h/2>c.y+c.h*.12&&vb.y+vb.h/2<c.y+c.h*.28});
     }
   }
   return found;
