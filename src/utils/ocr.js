@@ -3324,7 +3324,10 @@ async function extractKtpV2(worker,imageSource) {
     }
   }
   // V2.3: recover missing NIK and restore name spacing from original pixels.
-  try { await v23Enhance(worker,imageSource,evidence,best); } catch { /* retain V2.2 output */ }
+  const v24Context={scans:[]};
+  try { await v23Enhance(worker,imageSource,evidence,best,v24Context); } catch { /* retain V2.2 output */ }
+  try { await v24Enhance(worker,imageSource,evidence,best,v24Context); } catch { /* retain V2.3 output */ }
+  best.warnings=[...new Set(best.warnings)];
   if(best.nik && !isValidIndonesianNIKStructure(best.nik)) best.warnings.push('Struktur NIK tidak sesuai; periksa foto asli.');
   if(best.nik && best.birthDate) {
     const [y,m,d]=best.birthDate.split('-'), day=+best.nik.slice(6,8);
@@ -3646,11 +3649,12 @@ function v23Crop(c,b,mode,scale){
   const s=Math.min(scale,2200/w,180/h),out=document.createElement('canvas');out.width=Math.ceil(w*s)+40;out.height=Math.ceil(h*s)+40;
   const oc=out.getContext('2d');oc.fillStyle='#fff';oc.fillRect(0,0,out.width,out.height);oc.imageSmoothingEnabled=mode==='original'||mode==='blue';oc.imageSmoothingQuality='high';oc.drawImage(raw,20,20,w*s,h*s);return out;
 }
-async function v23Enhance(worker,source,evidence,best){
+async function v23Enhance(worker,source,evidence,best,context={scans:[]}){
   const image=await loadImageElement(source),c=document.createElement('canvas');const s=Math.min(1,2200/Math.max(image.width,image.height));c.width=Math.round(image.width*s);c.height=Math.round(image.height*s);if(!c.width||!c.height)return;
   c.getContext('2d').drawImage(image,0,0,c.width,c.height);
   let card=null;try{card=detectKtpCardBounds(c);}catch{}
   const plausible=card&&card.w>=180&&card.h>=100&&card.w/card.h>1.25&&card.w/card.h<2.05;
+  context.canvas=c;context.card=plausible?card:null;
   const wantsNik=!best.nik||new Set(evidence.filter(r=>r.field==='nik'&&r.value).map(r=>r.value)).size>1;
   const found={nik:[],customerName:[]};
   // Locate labels on original color, avoiding the processed grayscale/Otsu coordinates.
@@ -3658,6 +3662,7 @@ async function v23Enhance(worker,source,evidence,best){
     try{
       await worker.setParameters({tessedit_pageseg_mode:mode,tessedit_char_whitelist:'',preserve_interword_spaces:'1',tessedit_enable_doc_dict:'0'});
       const {data}=await worker.recognize(c);
+      context.scans.push(data);
       for(const hit of v2Read(data))if(hit.value)evidence.push({...hit,family:'v23-original-'+mode});
       for(const key of ['nik','customerName']){const b=v23RowBox(data.words||[],key,c.width,c.height);if(b)found[key].push(b);}
       if(found.customerName.length&&(!wantsNik||found.nik.length))break;
@@ -3702,3 +3707,209 @@ async function v23Enhance(worker,source,evidence,best){
   if(best.nik&&new Set(evidence.filter(r=>r.field==='nik'&&r.value).map(r=>r.value)).size>1)best.warnings.push('Terdapat perbedaan pembacaan digit NIK; periksa angka pada foto asli.');
 }
 
+
+// L'Rekap V2.4 — local contrast, vertical denoising, anchored recovery.
+function v24MedianVertical(src,w,h,radius=1) {
+  const out=new Uint8Array(src.length);
+  for(let y=0;y<h;y++) for(let x=0;x<w;x++){
+    const a=[];for(let d=-radius;d<=radius;d++)a.push(src[Math.max(0,Math.min(h-1,y+d))*w+x]);
+    a.sort((a,b)=>a-b);out[y*w+x]=a[radius];
+  }return out;
+}
+
+function v24Local(src,w,h,r,mode,bias=7){
+  const stride=w+1, sum=new Float64Array(stride*(h+1));
+  for(let y=0;y<h;y++){let row=0;for(let x=0;x<w;x++){row+=src[y*w+x];sum[(y+1)*stride+x+1]=row+sum[y*stride+x+1];}}
+  const out=new Uint8Array(src.length);
+  for(let y=0;y<h;y++)for(let x=0;x<w;x++){
+    const a=Math.max(0,x-r),b=Math.min(w,x+r+1),c=Math.max(0,y-r),d=Math.min(h,y+r+1);
+    const mean=(sum[d*stride+b]-sum[c*stride+b]-sum[d*stride+a]+sum[c*stride+a])/((b-a)*(d-c));
+    const delta=mean-src[y*w+x];
+    out[y*w+x]=mode==='contrast'?Math.max(0,Math.min(255,205-delta*4)):delta>bias?0:255;
+  }return out;
+}
+
+function v24Crop(c,b,mode,up=3){
+  const x=Math.max(0,Math.floor(b.x)),y=Math.max(0,Math.floor(b.y)),right=Math.min(c.width,Math.ceil(b.x+b.w)),bottom=Math.min(c.height,Math.ceil(b.y+b.h)),w=right-x,h=bottom-y;
+  if(w<25||h<7)return null;
+  const raw=document.createElement('canvas');raw.width=w;raw.height=h;
+  const rc=raw.getContext('2d',{willReadFrequently:true});rc.drawImage(c,x,y,w,h,0,0,w,h);
+  const p=rc.getImageData(0,0,w,h),gray=new Uint8Array(w*h);
+  for(let i=0;i<gray.length;i++){const k=i*4;gray[i]=mode.includes('blue')?p.data[k+2]:Math.round(.299*p.data[k]+.587*p.data[k+1]+.114*p.data[k+2]);}
+  const radius=h>=45?2:1, denoised=mode.includes('raw')?gray:v24MedianVertical(gray,w,h,radius);
+  const local=v24Local(denoised,w,h,Math.max(4,Math.round(h*.48)),mode.includes('contrast')?'contrast':'binary',mode.includes('strong')?12:6);
+  for(let i=0;i<local.length;i++){const k=i*4;p.data[k]=p.data[k+1]=p.data[k+2]=local[i];p.data[k+3]=255;}rc.putImageData(p,0,0);
+  const scale=Math.min(up,2300/w,170/h),out=document.createElement('canvas');out.width=Math.ceil(w*scale)+40;out.height=Math.ceil(h*scale)+40;
+  const oc=out.getContext('2d');oc.fillStyle='#fff';oc.fillRect(0,0,out.width,out.height);oc.imageSmoothingEnabled=mode.includes('contrast');oc.drawImage(raw,20,20,w*scale,h*scale);return out;
+}
+
+function v24CanonicalDate(value){
+  if(!/^\d{4}-\d{2}-\d{2}$/.test(value||''))return '';
+  const [y,m,d]=value.split('-').map(Number),dt=new Date(Date.UTC(y,m-1,d));
+  return y>=1900&&dt<=new Date()&&dt.getUTCFullYear()===y&&dt.getUTCMonth()===m-1&&dt.getUTCDate()===d?value:'';
+}
+
+function v24DateMatchesNik(date,nik){
+  if(!v24CanonicalDate(date)||!/^\d{16}$/.test(nik||''))return false;
+  const [y,m,d]=date.split('-'),day=Number(nik.slice(6,8));
+  return (day>40?day-40:day)===Number(d)&&nik.slice(8,10)===m&&nik.slice(10,12)===y.slice(-2);
+}
+
+function v24Rank(rows,field){
+  const groups=new Map();
+  for(const r of rows){
+    if(r.field!==field)continue;
+    const value=field==='nik'?(/^\d{16}$/.test(r.value||'')?r.value:''):v24CanonicalDate(r.value);
+    if(!value)continue;
+    const g=groups.get(value)||new Map(),family=r.family||'unknown',conf=Math.max(0,Math.min(100,Number(r.conf)||0));
+    // Repeated thresholds / PSMs from one preprocessing family are not independent votes.
+    const key=family.startsWith('v24-')?family.split('-').slice(0,3).join('-'):family.startsWith('blue-')?'legacy-blue':family.startsWith('v23-nik')?'legacy-v23-'+family.split('-').at(-1):family;
+    const prev=g.get(key);if(!prev||conf>prev.conf)g.set(key,{...r,conf});groups.set(value,g);
+  }
+  return [...groups].map(([value,g])=>{
+    const all=[...g.values()],fresh=all.filter(r=>r.family.startsWith('v24-')),old=all.filter(r=>!r.family.startsWith('v24-')).sort((a,b)=>b.conf-a.conf).slice(0,3);
+    const score=fresh.reduce((s,r)=>s+24+r.conf*.55,0)+old.reduce((s,r)=>s+15+r.conf*.40,0);
+    return {value,score,fresh:fresh.length,anchored:fresh.some(r=>r.anchored),old:old.length,high:Math.max(...all.map(r=>r.conf)),count:all.length};
+  }).sort((a,b)=>b.score-a.score||b.high-a.high);
+}
+
+function v24Choose(rows,field,previous='',other=''){
+  const ranked=v24Rank(rows,field);
+  const eligible=ranked.filter(r=>r.fresh>0&&(r.anchored||r.old>0));
+  const [a]=eligible;if(!a)return previous;
+  const competitor=ranked.find(r=>r.value!==a.value),prior=ranked.find(r=>r.value===previous);
+  if(previous===a.value)return previous;
+  // A matching printed DOB is corroboration only, never an excuse to synthesize a digit.
+  const agrees=field==='nik'?v24DateMatchesNik(other,a.value):v24DateMatchesNik(a.value,other);
+  const strong=a.fresh>=2&&(a.anchored||a.old>0)&&(a.high>=35||a.fresh>=3||a.old>0);
+  const corroborated=a.fresh>=1&&a.old>=1&&a.high>=45;
+  const margin=a.score-(competitor?.score||0);
+  if(previous){
+    if(strong&&a.score-(prior?.score||0)>=26&&margin>=18)return a.value;
+    return previous;
+  }
+  if(!competitor&&((a.anchored&&a.high>=50)||strong||corroborated))return a.value;
+  if((strong||corroborated)&&margin>=(agrees?14:20))return a.value;
+  return '';
+}
+
+function v24BoxKey(b){return [b.x,b.y,b.w,b.h].map(v=>Math.round(v/5)).join(':');}
+
+function v24DateBoxes(data,W,H){
+  const out=[];
+  // An explicitly recognised birth label (and its continuation if available).
+  for(const hit of v2Read(data)){
+    if(hit.field!=='birthDate')continue;
+    for(const line of [hit.anchor,hit.line]){
+      if(!v23ValidBox(line?.bbox))continue;
+      const b=line.bbox,h=b.y1-b.y0;
+      out.push({x:Math.max(0,b.x0-h*.2),y:Math.max(0,b.y0-h*.15),w:Math.min(W-b.x0+h*.2,b.x1-b.x0+h*2),h:Math.min(H-b.y0+h*.15,h*1.3),anchored:true,label:true});
+    }
+  }
+  const words=(data.words||[]).filter(w=>v23ValidBox(w.bbox)&&w.text);
+  for(const a of words.filter(w=>/^(?:LAHIR|BIRTH)[:.]?$/i.test(w.text.trim()))){
+    const b=a.bbox,h=b.y1-b.y0,cy=v23CY(b);
+    if(h<5)continue;
+    const left=words.filter(w=>w.bbox.x1<=b.x0+2&&b.x0-w.bbox.x1<h*13&&Math.abs(v23CY(w.bbox)-cy)<h*.7);
+    if(!left.some(w=>/TGL|TANGGAL|TEMPAT|DATE|PLACE/i.test(w.text)))continue;
+    const right=words.filter(w=>w.bbox.x0>=b.x1&&Math.abs(v23CY(w.bbox)-cy)<h*.65).sort((a,b)=>a.bbox.x0-b.bbox.x0);
+    const colon=right.find(w=>/^[:;=]$/.test(w.text.trim()));
+    const x=Math.max(0,colon?colon.bbox.x1:b.x1+h*.25);
+    const end=Math.min(W,x+h*34);
+    if(end-x>h*4)out.unshift({x,y:Math.max(0,b.y0-h*.25),w:end-x,h:Math.min(H-b.y0+h*.25,h*1.5),anchored:true,label:false});
+    // KTPs with a printed date on the next line: only accept a date-shaped OCR token near the value column.
+    const continuation=words.filter(w=>w.bbox.x0>=x-h&&w.bbox.x0<x+h*15&&v23CY(w.bbox)>cy+h*.65&&v23CY(w.bbox)<cy+h*2.0&&/\d{1,2}[-/.]\d{1,2}/.test(w.text));
+    for(const q of continuation){const z=q.bbox;out.push({x:Math.max(0,z.x0-h*.2),y:Math.max(0,z.y0-h*.2),w:Math.min(W-z.x0+h*.2,z.x1-z.x0+h*2),h:z.y1-z.y0+h*.4,anchored:true,label:false});}
+  }
+  return out;
+}
+
+function v24NikBoxes(data,W,H,card){
+  const out=[],words=(data.words||[]).filter(w=>v23ValidBox(w.bbox)&&w.text);
+  for(const a of words.filter(w=>/^(?:N[I1L|]K|HIK)[:.]?$/i.test(w.text.trim()))){
+    const b=a.bbox,h=b.y1-b.y0,cy=v23CY(b);if(h<5)continue;
+    const same=words.filter(w=>w.bbox.x0>=b.x1&&Math.abs(v23CY(w.bbox)-cy)<=h*.65).sort((a,b)=>a.bbox.x0-b.bbox.x0);
+    const colon=same.find(w=>/^[:;=]$/.test(w.text.trim()));
+    const numeric=same.filter(w=>/^[0-9OQDILSBZC|!.\s]+$/i.test(w.text.trim())&&/\d/.test(w.text));
+    const n=numeric.find(w=>w.text.replace(/\D/g,'').length>=6);
+    const start=colon?colon.bbox.x1+h*.1:n?Math.max(b.x1,n.bbox.x0-h*.75):b.x1+h*.6;
+    const end=n?Math.max(...numeric.map(w=>w.bbox.x1))+h*.65:start+h*23;
+    const right=Math.min(W,card?card.x+card.w*.755:W,Math.max(end,start+h*14));
+    const y=Math.max(0,b.y0-h*.32),bottom=Math.min(H,b.y1+h*.38);
+    if(right-start>=h*6&&bottom-y>=7)out.push({x:start,y,w:right-start,h:bottom-y,anchored:true});
+    if(n){const z=n.bbox,xx=Math.max(start,z.x0-h*.38),rr=Math.min(W,card?card.x+card.w*.755:W,Math.max(end,z.x1+h*.7));if(rr-xx>=h*6)out.unshift({x:xx,y:Math.max(0,Math.min(b.y0,z.y0)-h*.18),w:rr-xx,h:Math.max(b.y1,z.y1)-Math.min(b.y0,z.y0)+h*.36,anchored:true});}
+  }
+  // A long numeric run in the upper identity band provides an anchor even if the NIK label is lost.
+  if(card)for(const q of words){const z=q.bbox,h=z.y1-z.y0,cy=v23CY(z),digits=q.text.replace(/\D/g,'');if(digits.length<10||digits.length>18||!/^[0-9OQDILSBZC|!.\s]+$/i.test(q.text)||cy<card.y+card.h*.12||cy>card.y+card.h*.31||z.x0<card.x+card.w*.16||z.x1>card.x+card.w*.79)continue;
+    const x=Math.max(card.x+card.w*.17,z.x0-h*.9),right=Math.min(card.x+card.w*.76,z.x1+h*.9);if(right-x>=h*6)out.push({x,y:Math.max(0,z.y0-h*.25),w:right-x,h:h*1.5,anchored:true});
+  }
+  return out;
+}
+
+function v24UniqueBoxes(boxes,cap){return [...new Map(boxes.map(b=>[v24BoxKey(b),b])).values()].slice(0,cap);}
+
+async function v24Enhance(worker,source,evidence,best,context){
+  let c=context.canvas;
+  if(!c){const image=await loadImageElement(source),s=Math.min(1,2200/Math.max(image.width,image.height));c=document.createElement('canvas');c.width=Math.round(image.width*s);c.height=Math.round(image.height*s);c.getContext('2d').drawImage(image,0,0,c.width,c.height);}
+  let card=context.card||null;if(!card)try{const b=detectKtpCardBounds(c);if(b.w>=180&&b.h>=100&&b.w/b.h>1.25&&b.w/b.h<2.05)card=b;}catch{}
+  const scans=context.scans||[];
+  if(!scans.length){try{await worker.setParameters({tessedit_pageseg_mode:'11',tessedit_char_whitelist:'',preserve_interword_spaces:'1'});const {data}=await worker.recognize(c);scans.push(data);}catch{}}
+  const wantsNik=!best.nik||new Set(evidence.filter(r=>r.field==='nik'&&r.value).map(r=>r.value)).size>1;
+  const wantsDate=!best.birthDate||new Set(evidence.filter(r=>r.field==='birthDate'&&r.value).map(r=>r.value)).size>1||(best.nik&&!v24DateMatchesNik(best.birthDate,best.nik));
+  const modes=[['blue-adaptive','13'],['gray-contrast','7'],['gray-adaptive-strong','13']];
+  if(wantsDate){
+    const boxes=v24UniqueBoxes(scans.flatMap(d=>v24DateBoxes(d,c.width,c.height)).map(b=>({...b,w:card&&card.x+card.w*.74>b.x+25?Math.min(b.w,card.x+card.w*.74-b.x):b.w})),3);
+    for(const b of boxes){
+      for(const [mode,psm] of modes.slice(0,2)){try{
+        const crop=v24Crop(c,b,mode);if(!crop)continue;
+        await worker.setParameters({tessedit_pageseg_mode:psm,tessedit_char_whitelist:'',preserve_interword_spaces:'1'});
+        const {data}=await worker.recognize(crop);
+        const raw=String(data.text||'').trim();if(raw.split(/\r?\n/).filter(x=>x.trim()).length!==1)continue;
+        // No date from unanchored layout, NIK-derived value, or issue date.
+        const value=v2Date(raw);if(value)evidence.push({field:'birthDate',value,conf:data.confidence??0,family:'v24-date-'+mode,anchored:true});
+      }catch{}}
+      if(evidence.filter(r=>r.field==='birthDate'&&r.family.startsWith('v24-')).length>=4)break;
+    }
+    const date=v24Choose(evidence,'birthDate',best.birthDate,best.nik);
+    if(date&&date!==best.birthDate){best.birthDate=date;best.warnings.push('Tanggal lahir hasil pembacaan ulang; cocokkan dengan foto asli.');}
+  }
+  if(wantsNik){
+    const boxes=scans.flatMap(d=>v24NikBoxes(d,c.width,c.height,card));
+    if(card)for(const [x,y,w,h] of [[.235,.145,.51,.11],[.23,.18,.52,.085],[.245,.165,.49,.095]])boxes.push({x:card.x+card.w*x,y:card.y+card.h*y,w:card.w*w,h:card.h*h,anchored:false});
+    for(const b of v24UniqueBoxes(boxes,5)){
+      for(const [mode,psm] of modes){try{
+        const crop=v24Crop(c,b,mode);if(!crop)continue;
+        await worker.setParameters({tessedit_pageseg_mode:psm,tessedit_char_whitelist:'0123456789',preserve_interword_spaces:'1'});
+        const {data}=await worker.recognize(crop),raw=String(data.text||'').trim();
+        if(raw.split(/\r?\n/).filter(x=>x.trim()).length!==1)continue;
+        const value=v2Nik(raw);if(value)evidence.push({field:'nik',value,conf:data.confidence??0,family:'v24-nik-'+mode,anchored:b.anchored});
+      }catch{}}
+      const candidate=v24Choose(evidence,'nik',best.nik,best.birthDate);
+      const rank=v24Rank(evidence,'nik').find(r=>r.value===candidate);
+      if(candidate&&rank?.fresh>=2&&rank.anchored)break;
+    }
+    const nik=v24Choose(evidence,'nik',best.nik,best.birthDate);
+    if(nik&&nik!==best.nik){best.nik=nik;best.warnings.push('NIK hasil denoising/recovery; periksa semua 16 digit pada foto asli.');}
+    if(best.nik&&new Set(evidence.filter(r=>r.field==='nik'&&r.value).map(r=>r.value)).size>1)best.warnings.push('Terdapat perbedaan pembacaan digit NIK; periksa angka pada foto asli.');
+  }
+  // Keep V2.3 spelling protection and use new local contrast views only when names are missing,
+  // merged, or disagree. No dictionary or character insertion.
+  const nameRows=evidence.filter(r=>r.field==='customerName'&&r.value);
+  if(!best.customerName||!best.customerName.includes(' ')||new Set(nameRows.map(r=>r.value)).size>1){
+    const boxes=v24UniqueBoxes(scans.map(d=>v23RowBox(d.words||[],'customerName',c.width,c.height)).filter(Boolean),2);
+    for(const box of boxes){
+      const b={...box};if(card&&card.x+card.w*.735>b.x+b.h*2)b.w=Math.min(b.w,card.x+card.w*.735-b.x);
+      for(const mode of ['blue-contrast','gray-adaptive']){try{
+        const crop=v24Crop(c,b,mode);if(!crop)continue;
+        await worker.setParameters({tessedit_pageseg_mode:'7',tessedit_char_whitelist:'',preserve_interword_spaces:'1',tessedit_enable_doc_dict:'0'});
+        const {data}=await worker.recognize(crop),raw=String(data.text||'').trim();if(raw.split(/\r?\n/).filter(x=>x.trim()).length!==1)continue;
+        const value=v2Name(raw),family='v23-name-v24'+mode.replace(/-/g,'')+'-7';
+        if(value)evidence.push({field:'customerName',value,conf:data.confidence??0,family});
+        const geom=v23GlyphName(data.symbols||[]);
+        if(value&&geom&&v23Compact(geom.value)===v23Compact(value))evidence.push({field:'customerName',value:geom.value,conf:data.confidence??0,family,geometry:true});
+      }catch{}}
+    }
+    const name=v23NameDecision(evidence,best.customerName);
+    if(name&&name!==best.customerName){best.customerName=name;best.warnings.push('Nama hasil pembacaan ulang; cocokkan ejaan dan spasi dengan foto asli.');}
+  }
+}
