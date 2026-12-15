@@ -19,20 +19,20 @@ export default defineConfig({
         start_url: '/',
         icons: [
           {
-            src: 'https://placehold.co/192x192/003d79/ffffff?text=LR',
-            sizes: '192x192',
-            type: 'image/png'
+            src: '/ocr-icon.svg',
+            sizes: 'any',
+            type: 'image/svg+xml'
           },
           {
-            src: 'https://placehold.co/512x512/003d79/ffffff?text=LR',
-            sizes: '512x512',
-            type: 'image/png'
+            src: '/ocr-icon.svg',
+            sizes: 'any',
+            type: 'image/svg+xml'
           }
         ]
       },
       workbox: {
-        globPatterns: ['**/*.{js,css,html,ico,png,svg,wasm}'],
-        maximumFileSizeToCacheInBytes: 15 * 1024 * 1024
+        globPatterns: ['**/*.{js,mjs,css,html,ico,png,svg,wasm,onnx,json,gz}'],
+        maximumFileSizeToCacheInBytes: 32 * 1024 * 1024
       }
     })
   ]
