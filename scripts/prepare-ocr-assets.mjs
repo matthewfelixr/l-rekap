@@ -15,16 +15,30 @@ const rec={repo:'latin_PP-OCRv5_mobile_rec_onnx',rev:'89d3a50',hash:'78881130722
 const det={repo:'PP-OCRv5_mobile_det_onnx',rev:'df0bd9d',hash:'a431985659dc921974177a95adcfbb90fd9e51989a5e04d70d0b75f597b6e61d'};
 async function exists(p){try{return (await stat(p)).isFile();}catch{return false;}}
 async function download(model,name,dest,expected){
+  const valid=b=>expected ? sha(b)===expected : b.length>1000&&!/^\s*</.test(b.toString('utf8',0,128));
   if(await exists(dest)){
     const b=await readFile(dest);
-    if(expected ? sha(b)===expected : b.length>1000)return b;
+    if(valid(b)){console.log('[OCR assets] Reusing '+dest);return b;}
+    console.warn('[OCR assets] Existing file invalid: '+dest);
   }
   const url='https://huggingface.co/PaddlePaddle/'+model.repo+'/resolve/'+model.rev+'/'+name;
-  const res=await fetch(url,{signal:AbortSignal.timeout(120000)});
-  if(!res.ok)throw new Error('Asset download failed: '+model.repo+'/'+name+' HTTP '+res.status);
-  const b=Buffer.from(await res.arrayBuffer());
-  if(expected&&sha(b)!==expected)throw new Error('Model checksum mismatch: '+name);
-  await mkdir(dirname(dest),{recursive:true});await writeFile(dest,b);return b;
+  await mkdir(dirname(dest),{recursive:true});
+  let last;
+  for(let attempt=1;attempt<=3;attempt++){
+    try{
+      console.log('[OCR assets] Download '+model.repo+'/'+name+' ('+attempt+'/3)');
+      const res=await fetch(url,{signal:AbortSignal.timeout(120000)});
+      if(!res.ok)throw new Error('HTTP '+res.status);
+      const b=Buffer.from(await res.arrayBuffer());
+      if(!valid(b))throw new Error(expected?'SHA256 mismatch':'Invalid model configuration');
+      await writeFile(dest,b);return b;
+    }catch(e){
+      last=e;
+      console.warn('[OCR assets] '+(e.cause?.code||e.code||e.message));
+      if(attempt<3)await new Promise(r=>setTimeout(r,attempt*1500));
+    }
+  }
+  throw new Error('Cannot download public OCR asset. If network policy permits, download from '+url+' and save as '+dest+' then run npm run dev again. Contact IT if the download is blocked. No external OCR inference is used.',{cause:last});
 }
 async function cp(src,dest){await mkdir(dirname(dest),{recursive:true});await copyFile(src,dest);}
 async function copyLicense(base,name){
