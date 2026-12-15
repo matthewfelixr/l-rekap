@@ -1,5 +1,6 @@
 // All inference is in the browser. Only same-origin static assets are loaded.
-const base=()=>new URL(import.meta.env.BASE_URL+'ocr-assets/v3/',location.origin).href;
+import { APP_RELEASE, OCR_ASSET_VERSION } from './ocrVersion.js';
+const base=()=>new URL(import.meta.env.BASE_URL+'ocr-assets/'+OCR_ASSET_VERSION+'/',location.origin).href;
 let loading;
 async function checked(url){
   if(new URL(url).origin!==location.origin)throw new Error('Non-local OCR asset');
@@ -18,6 +19,7 @@ async function init(){
     checked(url+'models/rec.onnx').then(r=>r.arrayBuffer()).then(b=>ort.InferenceSession.create(b,opts)),
     checked(url+'models/dictionary.json').then(r=>r.json())
   ]);
+  console.info('[L-Rekap OCR '+APP_RELEASE+'] ONNX detection and recognition sessions loaded');
   return {ort,det,rec,dict};
 }
 function models(){return loading||(loading=init().catch(e=>{loading=null;throw e;}));}
