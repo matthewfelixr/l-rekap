@@ -3113,160 +3113,7 @@ export async function extractTextFromImage(imageSource, mode = 'rekening', onPro
       },
     });
 
-    if (mode === 'ktp') {
-      const {
-        leftBlockUrl,
-        leftOtsuUrl,
-        nikZoomData,
-        valueColumnUrl,
-        identityBandUrl,
-        rotatedUrl,
-      } = await buildKtpPasses(imageSource);
-
-      const best = {
-        nik: '',
-        customerName: '',
-        birthPlace: '',
-        birthDate: '',
-        gender: '',
-        address: '',
-        occupation: '',
-      };
-      let headerProvCode = '';
-      let headerKabCode = '';
-      let knownDateParts = { expectedDateCode: '', expectedMonthYear: '', expectedDayMod40: '' };
-      const nikCandidates = [];
-      const nameCandidates = [];
-
-      const passes = [
-        { name: 'Full Left Block', url: leftBlockUrl, psm: '6', whitelist: '', isValueCol: false },
-        { name: 'Full Left Block (Otsu)', url: leftOtsuUrl, psm: '6', whitelist: '', isValueCol: false },
-        { name: 'Identity Zoom (Nama+TTL)', url: identityBandUrl, psm: '6', whitelist: '', isValueCol: false },
-        { name: 'Value Column (Full Margin)', url: valueColumnUrl, psm: '6', whitelist: '', isValueCol: true },
-        { name: 'Rotated 90deg', url: rotatedUrl, psm: '3', whitelist: '', isValueCol: false },
-      ];
-
-      for (const pass of passes) {
-        // Lewati Rotated 90deg jika pass normal sudah mendapatkan data utama (mencegah noise teks terbalik)
-        if (
-          pass.name === 'Rotated 90deg' &&
-          (nameCandidates.length > 0 || Boolean(best.birthDate) || nikCandidates.length > 0)
-        ) {
-          break;
-        }
-
-        try {
-          await worker.setParameters({
-            tessedit_pageseg_mode: pass.psm,
-            tessedit_char_whitelist: pass.whitelist,
-            preserve_interword_spaces: '1',
-          });
-        } catch (_e) {
-          // Abaikan jika parameter tidak didukung
-        }
-
-        const { data } = await worker.recognize(pass.url);
-        console.log(`[L-Rekap OCR KTP - ${pass.name}]:`, data.text);
-        const parsed = parseKtpFieldsFromText(
-          data.text || '',
-          headerProvCode,
-          headerKabCode,
-          knownDateParts,
-          pass.isValueCol
-        );
-
-        if (parsed.headerKabCode && !headerKabCode) {
-          headerKabCode = parsed.headerKabCode;
-        }
-        if (parsed.headerProvCode && !headerProvCode) {
-          headerProvCode = parsed.headerProvCode;
-        }
-        if (parsed.dateParts.expectedDateCode && !knownDateParts.expectedDateCode) {
-          knownDateParts.expectedDateCode = parsed.dateParts.expectedDateCode;
-        }
-        if (parsed.dateParts.expectedMonthYear && !knownDateParts.expectedMonthYear) {
-          knownDateParts.expectedMonthYear = parsed.dateParts.expectedMonthYear;
-        }
-        if (parsed.dateParts.expectedDayMod40 && !knownDateParts.expectedDayMod40) {
-          knownDateParts.expectedDayMod40 = parsed.dateParts.expectedDayMod40;
-        }
-
-        if (parsed.nik && /^\d{16}$/.test(parsed.nik)) {
-          nikCandidates.push(parsed.nik);
-        }
-
-        if (parsed.customerName) {
-          nameCandidates.push({ name: parsed.customerName, score: parsed.nameScore });
-        }
-        if (parsed.birthPlace && !best.birthPlace) {
-          best.birthPlace = parsed.birthPlace;
-        }
-        if (parsed.birthDate && !best.birthDate) {
-          best.birthDate = parsed.birthDate;
-        }
-        if (parsed.gender && !best.gender) {
-          best.gender = parsed.gender;
-        }
-        if (parsed.address && parsed.address.length > best.address.length) {
-          best.address = parsed.address;
-        }
-        if (parsed.occupation && !best.occupation) {
-          best.occupation = parsed.occupation;
-        }
-      }
-
-      for (const strip of nikZoomData.strips) {
-        try {
-          await worker.setParameters({
-            tessedit_pageseg_mode: strip.psm || '7',
-            tessedit_char_whitelist: '0123456789',
-          });
-          const { data } = await worker.recognize(strip.url);
-          console.log(`[L-Rekap OCR KTP - ${strip.label}]:`, data.text);
-          const stream = (data.text || '').replace(/\D/g, '');
-          const { valid } = extractBestNikFromDigitStream(
-            stream,
-            headerProvCode,
-            headerKabCode,
-            knownDateParts.expectedDateCode,
-            knownDateParts.expectedMonthYear,
-            knownDateParts.expectedDayMod40,
-            true
-          );
-          if (valid) {
-            nikCandidates.push(valid);
-            if (nikZoomData.binaryForTopology) {
-              const topoRefined = refineNikWithSlotTopology(
-                valid,
-                nikZoomData.binaryForTopology,
-                nikZoomData.topoW,
-                nikZoomData.topoH
-              );
-              if (topoRefined && isValidIndonesianNIKStructure(topoRefined)) {
-                nikCandidates.push(topoRefined);
-                nikCandidates.push(topoRefined);
-              }
-            }
-          }
-        } catch (_e) {
-          // Abaikan jika gagal
-        }
-      }
-
-      best.customerName = reconcileNameSpacingAcrossPasses(nameCandidates);
-
-      const finalDateParts = buildExpectedNikDateParts(best.birthDate, best.gender);
-      best.nik = resolveBestNik(
-        nikCandidates,
-        headerProvCode,
-        headerKabCode,
-        finalDateParts.expectedDateCode || knownDateParts.expectedDateCode,
-        finalDateParts.expectedMonthYear || knownDateParts.expectedMonthYear,
-        finalDateParts.expectedDayMod40 || knownDateParts.expectedDayMod40
-      );
-
-      return best;
-    }
+    if (mode === 'ktp') return await extractKtpV2(worker, imageSource);
 
     const { primaryUrl, secondaryUrl } = await prepareImagesForOCR(imageSource, mode);
 
@@ -3324,4 +3171,180 @@ export async function extractTextFromImage(imageSource, mode = 'rekening', onPro
       await worker.terminate();
     }
   }
+}
+// L'Rekap OCR V2 — add to the existing src/utils/ocr.js module.
+// No extra dependencies. Confidence thresholds are heuristics, not probabilities.
+const V2_LABELS = {
+  nik: /^\s*(?:N[I1L|]K|HIK)\b\s*[:;=.]?\s*/i,
+  customerName: /^\s*(?:NAMA(?:\s+LENGKAP)?|NAME)\b\s*[:;=.]?\s*/i,
+  birthDate: /^\s*(?:TEMPAT\s*[/,]?\s*TGL\.?\s*LAHIR|TEMPAT\s*[/,]?\s*TANGGAL\s*LAHIR|PLACE\s*[/,]?\s*DATE\s*OF\s*BIRTH)\s*[:;=.]?\s*/i
+};
+const V2_FIELD = /^(?:NIK|NAMA|NAME|TEMPAT|JENIS|GOL\.?\s*DARAH|ALAMAT|RT\s*\/|KEL\.?\s*\/|KECAMATAN|AGAMA|STATUS|PEKERJAAN|KEWARGANEGARAAN|BERLAKU|PROVINSI|KABUPATEN|KOTA)\b/i;
+const v2Norm = x => String(x ?? '').normalize('NFC').replace(/[\u200B-\u200D\uFEFF]/g, '').trim();
+function v2Name(raw) {
+  const s = v2Norm(raw).replace(/^[:;=|*#~_"\s]+|[:;=|*#~_"\s]+$/g, '').replace(/[’‘]/g, "'").replace(/\s+/g, ' ').toUpperCase();
+  if (!s || s.length > 120 || V2_FIELD.test(s) || !/^\p{L}+(?:[ .'-]\p{L}+)*\.?$/u.test(s)) return '';
+  return s; // Do not silently drop digits, insert letters, or apply a name dictionary.
+}
+function v2Nik(raw) {
+  const s = v2Norm(raw).replace(/^[:;=\s]+|[:;=\s]+$/g, '').replace(/[ \t]/g, '');
+  return /^\d{16}$/.test(s) ? s : '';
+}
+function v2Date(raw) {
+  const matches = [...v2Norm(raw).matchAll(/(?<!\d)(\d{1,2})\s*[-/.]\s*(\d{1,2})\s*[-/.]\s*(\d{4})(?!\d)/g)];
+  if (matches.length !== 1) return '';
+  const [,d,m,y] = matches[0];
+  const day=+d, month=+m, year=+y, dt=new Date(Date.UTC(year,month-1,day));
+  if(year<1900 || dt>new Date() || dt.getUTCDate()!==day || dt.getUTCMonth()!==month-1) return '';
+  return `${y}-${m.padStart(2,'0')}-${d.padStart(2,'0')}`;
+}
+function v2Lines(data) {
+  if (Array.isArray(data.lines) && data.lines.length) return data.lines.map(l => ({...l,text:v2Norm(l.text)})).filter(l=>l.text);
+  return String(data.text || '').split(/\r?\n/).map(text=>({text:v2Norm(text),confidence:data.confidence})).filter(l=>l.text);
+}
+function v2Read(data) {
+  const lines=v2Lines(data), out=[];
+  for(let i=0;i<lines.length;i++) {
+    const l=lines[i];
+    for(const [field,rx] of Object.entries(V2_LABELS)) {
+      if(!rx.test(l.text)) continue;
+      let value=l.text.replace(rx,'');
+      if(field==='customerName') value=value.split(/\s+(?:TEMPAT\s*[/,]?\s*TGL\.?\s*LAHIR|JENIS\s*KELAMIN|ALAMAT)\s*[:;]/i)[0];
+      const clean=field==='nik'?v2Nik:field==='customerName'?v2Name:v2Date;
+      let result=clean(value), target=l;
+      const next=lines[i+1];
+      if(!result && next && !V2_FIELD.test(next.text) && ((field==='birthDate' && !/\d{1,2}\s*[-/.]\s*\d/.test(value)) || !value.trim())) {
+        result=clean(next.text); if(result) target=next;
+      }
+      out.push({field,value:result,line:target,anchor:l,conf:target.confidence??data.confidence??0});
+    }
+  }
+  return out;
+}
+function v2Pick(rows,field) {
+  const pool=rows.filter(r=>r.field===field && r.value && Number.isFinite(r.conf));
+  const groups=new Map();
+  for(const r of pool) {
+    if(!groups.has(r.value)) groups.set(r.value,new Map());
+    const g=groups.get(r.value), prev=g.get(r.family);
+    if(!prev || r.conf>prev.conf) g.set(r.family,r);
+  }
+  const ranked=[...groups].map(([value,g])=>{
+    const a=[...g.values()];
+    const good=a.filter(r=>r.conf>=55).length;
+    const high=Math.max(...a.map(r=>r.conf));
+    return {value,good,high,score:a.reduce((s,r)=>s+Math.max(0,r.conf-35),0)};
+  }).sort((a,b)=>b.score-a.score);
+  const [a,b]=ranked;
+  if(!a) return '';
+  // Require agreement across preprocessing/crop families.
+  if(b && (a.good<2 || a.score-b.score<45 || b.high>=80)) return '';
+  if(a.good>=2 && a.high>=65) return a.value;
+  // A single pass can be clean but is not sufficiently corroborated for auto-fill.
+  return '';
+}
+async function v2Focus(worker,url,line,field) {
+  const b=line?.bbox;
+  if(!b || b.x1-b.x0<12 || b.y1-b.y0<5) return [];
+  const img=await loadImageElement(url);
+  const h=b.y1-b.y0, x=Math.max(0,Math.floor(b.x0-h*.35)), y=Math.max(0,Math.floor(b.y0-h*.22));
+  const w=Math.min(img.width-x,Math.ceil(b.x1-x+h*.35)), sh=Math.min(img.height-y,Math.ceil(b.y1-y+h*.22));
+  if(w<12 || sh<5) return [];
+  const scale=Math.min(4,Math.max(1,64/sh),2000/w), pad=20;
+  const c=document.createElement('canvas'); c.width=Math.ceil(w*scale)+2*pad;c.height=Math.ceil(sh*scale)+2*pad;
+  const ctx=c.getContext('2d');ctx.fillStyle='#fff';ctx.fillRect(0,0,c.width,c.height);ctx.imageSmoothingEnabled=true;ctx.imageSmoothingQuality='high';ctx.drawImage(img,x,y,w,sh,pad,pad,w*scale,sh*scale);
+  const out=[];
+  for(const psm of ['7','13']) {
+    await worker.setParameters({tessedit_pageseg_mode:psm,tessedit_char_whitelist:'',preserve_interword_spaces:'1'});
+    const {data}=await worker.recognize(c);
+    // Only accept the known field label, or a date on an anchored continuation line.
+    const hit=v2Read(data).find(r=>r.field===field && r.value);
+    const direct=field==='birthDate'&&!V2_LABELS.birthDate.test(line.text)?v2Date(data.text):'';
+    if(hit || direct) out.push({field,value:hit?.value||direct,conf:hit?.conf??data.confidence??0,family:'focus'});
+  }
+  return out;
+}
+async function extractKtpV2(worker,imageSource) {
+  const p=await buildKtpPasses(imageSource);
+  const best={nik:'',customerName:'',birthPlace:'',birthDate:'',gender:'',address:'',occupation:'',warnings:[]};
+  const evidence=[], targets={}, digitSources=[], other={birthPlace:[],gender:[],address:[],occupation:[]};
+  const passes=[['gray',p.leftBlockUrl,false],['binary',p.leftOtsuUrl,false],['identity',p.identityBandUrl,false],['values',p.valueColumnUrl,true]];
+  for(const [family,url,isValue] of passes) {
+    if(!url) continue;
+    await worker.setParameters({tessedit_pageseg_mode:'6',tessedit_char_whitelist:'',preserve_interword_spaces:'1'});
+    const {data}=await worker.recognize(url);
+    for(const hit of v2Read(data)) {
+      if(hit.value) evidence.push({...hit,family});
+      if(!isValue && hit.line?.bbox && (!targets[hit.field] || hit.conf>targets[hit.field].conf)) targets[hit.field]={...hit,url};
+    }
+    // Keep existing parser for secondary fields only. Never consume its repaired NIK/name/DOB.
+    if(family!=='identity') {
+      const parsed=parseKtpFieldsFromText(data.text||'', '', '', undefined, isValue);
+      for(const key of Object.keys(other)) if(parsed[key]) other[key].push({value:parsed[key],conf:data.confidence??0});
+    }
+  }
+  if(!evidence.length && p.rotatedUrl) {
+    await worker.setParameters({tessedit_pageseg_mode:'3',tessedit_char_whitelist:''});
+    const {data}=await worker.recognize(p.rotatedUrl);
+    for(const hit of v2Read(data)) {if(hit.value)evidence.push({...hit,family:'rotated'});if(hit.line?.bbox)targets[hit.field]={...hit,url:p.rotatedUrl};}
+  }
+  for(const strip of (p.nikZoomData?.strips||[])) {
+    try {
+      await worker.setParameters({tessedit_pageseg_mode:strip.psm||'7',tessedit_char_whitelist:'0123456789',preserve_interword_spaces:'1'});
+      const {data}=await worker.recognize(strip.url);
+      const value=v2Nik(data.text);
+      if(value) {
+        evidence.push({field:'nik',value,conf:data.confidence??0,family:'nik-strip'});
+        const symbols=(data.symbols||[]).filter(x=>/^\d$/.test(x.text));
+        if(symbols.length===16 && symbols.map(x=>x.text).join('')===value && symbols.every(x=>x.bbox && x.bbox.x1-x.bbox.x0>=3 && x.bbox.y1-x.bbox.y0>=7)) digitSources.push({url:strip.url,symbols});
+      }
+    } catch { /* other passes remain available */ }
+  }
+  for(const field of Object.keys(V2_LABELS)) {
+    if(!v2Pick(evidence,field) && targets[field]) {
+      try { evidence.push(...await v2Focus(worker,targets[field].url,targets[field].line,field)); } catch { /* leave unresolved */ }
+    }
+    best[field]=v2Pick(evidence,field);
+  }
+  if(!best.nik) {
+    try { best.nik=await v2ResolveDigits(worker,evidence,digitSources); } catch { /* leave unresolved */ }
+  }
+  if(best.nik && !isValidIndonesianNIKStructure(best.nik)) best.warnings.push('Struktur NIK tidak sesuai; periksa foto asli.');
+  if(best.nik && best.birthDate) {
+    const [y,m,d]=best.birthDate.split('-'), day=+best.nik.slice(6,8);
+    if((day>40?day-40:day)!==+d || best.nik.slice(8,10)!==m || best.nik.slice(10,12)!==y.slice(-2)) best.warnings.push('NIK dan tanggal lahir berbeda; periksa keduanya.');
+  }
+  for(const [key,arr] of Object.entries(other)) {
+    const sorted=arr.sort((a,b)=>arr.filter(x=>x.value===b.value).length-arr.filter(x=>x.value===a.value).length||b.conf-a.conf);
+    best[key]=v2Norm(sorted[0]?.value).replace(/^[*|:;=_~]+\s*|\s*[*|:;=_~]+$/g,'').replace(/\s+/g,' ');
+  }
+  for(const [key,label] of [['nik','NIK'],['customerName','Nama'],['birthDate','Tanggal lahir']]) if(!best[key]) best.warnings.push(`${label} belum cukup konsisten; isi atau periksa manual.`);
+  return best;
+}
+
+// Re-read only disputed digits, using padded glyph crops from two distinct strip images.
+async function v2ResolveDigits(worker,evidence,sources) {
+  const candidates=[...new Set(evidence.filter(r=>r.field==='nik'&&r.conf>=55).map(r=>r.value))];
+  const distinct=[...new Map(sources.map(s=>[s.url,s])).values()];
+  if(candidates.length<2 || distinct.length<2) return '';
+  const positions=Array.from({length:16},(_,i)=>i).filter(i=>new Set(candidates.map(n=>n[i])).size>1);
+  if(!positions.length || positions.length>4) return '';
+  const confirmed={};
+  for(const pos of positions) {
+    const votes=[];
+    for(const source of distinct.slice(0,3)) {
+      const img=await loadImageElement(source.url), b=source.symbols[pos].bbox;
+      const x=Math.max(0,b.x0),y=Math.max(0,b.y0),w=Math.min(img.width-x,b.x1-x),h=Math.min(img.height-y,b.y1-y);
+      if(w<3||h<7) continue;
+      const scale=72/h, c=document.createElement('canvas');c.width=Math.ceil(w*scale)+40;c.height=112;
+      const ctx=c.getContext('2d');ctx.fillStyle='#fff';ctx.fillRect(0,0,c.width,c.height);ctx.imageSmoothingEnabled=true;ctx.drawImage(img,x,y,w,h,20,20,w*scale,72);
+      await worker.setParameters({tessedit_pageseg_mode:'10',tessedit_char_whitelist:'0123456789'});
+      const {data}=await worker.recognize(c);const digit=v2Norm(data.text);
+      if(/^\d$/.test(digit)&&(data.confidence??0)>=70) votes.push(digit);
+    }
+    if(votes.length<2 || new Set(votes).size!==1) return '';
+    confirmed[pos]=votes[0];
+  }
+  const remaining=candidates.filter(n=>positions.every(i=>n[i]===confirmed[i]));
+  return remaining.length===1?remaining[0]:''; // Never synthesize a NIK from disconnected glyphs.
 }

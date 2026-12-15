@@ -354,15 +354,15 @@ export default function App() {
         // Prefer printed DOB/sex; only derive missing fields from an accepted NIK.
         const derived = ktpResult?.warnings?.some(w => /NIK/i.test(w)) ? null : parseIndonesianNIK(detectedNik);
         setGender(ktpResult?.gender || derived?.gender || '');
-        setBirthDate(ktpResult?.birthDate || derived?.birthDate || '');
-        setNikAutoFilled(Boolean(derived && (!ktpResult?.gender || !ktpResult?.birthDate)));
+        setBirthDate(ktpResult?.birthDate || '');
+        setNikAutoFilled(Boolean(derived && !ktpResult?.gender));
         setShowOptionalFields(true);
         const warnings = [...(ktpResult?.warnings || [])];
-        if (derived && !ktpResult?.birthDate) warnings.push('Tanggal lahir diperkirakan dari NIK; cek tahun lahir pada foto.');
+        if (!ktpResult?.birthDate && !warnings.some(w => /tanggal lahir/i.test(w))) warnings.push('Tanggal lahir belum terbaca; isi dari foto asli.');
         const labels = [['nik','NIK'],['customerName','Nama'],['birthPlace','Tempat lahir'],['birthDate','Tanggal lahir'],['gender','Jenis kelamin'],['address','Alamat'],['occupation','Pekerjaan']]
           .filter(([k]) => k === 'nik' ? detectedNik : ktpResult?.[k]).map(([,label]) => label);
         setKtpScanStatus({
-          ok: Boolean(detectedNik && ktpResult?.customerName && ktpResult?.address && !warnings.length),
+          ok: Boolean(detectedNik && ktpResult?.customerName && ktpResult?.birthDate && ktpResult?.address && !warnings.length),
           text: (labels.length ? `Terbaca: ${labels.join(', ')}. Cocokkan semua data dengan foto KTP.` : 'Data KTP belum terbaca jelas. Coba foto ulang atau isi manual.') + (warnings.length ? ` ${warnings.join(' ')}` : ''),
         });
       } catch {
