@@ -42,9 +42,19 @@ const installed=join(cache,'node_modules');
 for(const [name,version] of Object.entries(JSON.parse(await readFile(pkg,'utf8')).dependencies)){
   let ok=false;try{ok=JSON.parse(await readFile(join(installed,name,'package.json'),'utf8')).version===version;}catch{}
   if(!ok){
-    const args=['install','--prefix',cache,'--ignore-scripts','--no-audit','--no-fund','--package-lock=false'];
-    if(process.platform==='win32')execFileSync('cmd.exe',['/d','/s','/c','npm '+args.map(x=>'"'+x+'"').join(' ')],{stdio:'inherit'});
-    else execFileSync('npm',args,{stdio:'inherit'});
+    // npm run already exposes the real npm CLI JS path. Calling it via Node
+    // avoids cmd.exe quoting and preserves paths containing spaces on Windows.
+    const npmCli=process.env.npm_execpath;
+    const args=['install','--prefix',cache,'--ignore-scripts','--no-audit','--no-fund','--package-lock=false','--loglevel=error'];
+    if(!npmCli || !/\.[cm]?js$/i.test(npmCli) || !(await exists(npmCli))){
+      throw new Error('Run this script via npm run ocr:assets (npm CLI path unavailable).');
+    }
+    console.log('[OCR assets] Installing pinned build dependencies in '+cache);
+    try{
+      execFileSync(process.execPath,[npmCli,...args],{cwd:cache,stdio:'inherit',env:process.env});
+    }catch(e){
+      throw new Error('OCR asset dependency installation failed. See npm error above. To diagnose, run npm ping and npm install --prefix .ocr-build --ignore-scripts --no-audit --no-fund --package-lock=false directly from project root. Do not disable TLS or security controls.',{cause:e});
+    }
     break;
   }
 }
