@@ -3309,6 +3309,20 @@ async function extractKtpV2(worker,imageSource) {
   if(!best.nik) {
     try { best.nik=await v2ResolveDigits(worker,evidence,digitSources); } catch { /* leave unresolved */ }
   }
+  const missing=['nik','customerName','birthDate'].filter(key=>!best[key]);
+  if(missing.length) {
+    try { evidence.push(...await v22Recover(worker,imageSource,missing)); } catch { /* existing evidence remains */ }
+    // Date first: use printed date as weak corroboration, never as digit repair.
+    for(const field of ['birthDate','customerName','nik']) {
+      if(best[field]) continue;
+      const picked=v22Choose(evidence,field,best.birthDate);
+      if(picked) {
+        best[field]=picked;
+        const label=field==='nik'?'NIK':field==='customerName'?'Nama':'Tanggal lahir';
+        best.warnings.push(label+' hasil OCR sementara; cocokkan dengan foto asli.');
+      }
+    }
+  }
   if(best.nik && !isValidIndonesianNIKStructure(best.nik)) best.warnings.push('Struktur NIK tidak sesuai; periksa foto asli.');
   if(best.nik && best.birthDate) {
     const [y,m,d]=best.birthDate.split('-'), day=+best.nik.slice(6,8);
@@ -3348,3 +3362,186 @@ async function v2ResolveDigits(worker,evidence,sources) {
   const remaining=candidates.filter(n=>positions.every(i=>n[i]===confirmed[i]));
   return remaining.length===1?remaining[0]:''; // Never synthesize a NIK from disconnected glyphs.
 }
+
+// L'Rekap V2.1 — NIK recovery, local only, no new dependencies.
+function v21RankNik(rows) {
+  const groups = new Map();
+  for (const row of rows) {
+    if (!/^\d{16}$/.test(row.value || '')) continue;
+    const g = groups.get(row.value) || new Map();
+    g.set(row.family, Math.max(g.get(row.family) ?? -1, row.conf || 0));
+    groups.set(row.value, g);
+  }
+  return [...groups].map(([value,g]) => ({value, count:g.size,
+    high:Math.max(...g.values()), score:[...g.values()].reduce((s,v)=>s+1+v/100,0)}))
+    .sort((a,b)=>b.score-a.score || b.high-a.high);
+}
+function v21PickNik(rows) {
+  const [a,b] = v21RankNik(rows);
+  // Low-confidence repeated readings are suggestions only, not verified values.
+  return a && a.count>=2 && a.high>=65 && (!b || (a.score-b.score>=1.5 && b.high<80)) ? a.value : '';
+}
+function v21FindStrip(data, W, H) {
+  const words=(data.words||[]).filter(w=>w.bbox && w.text);
+  const anchors=words.filter(w=>/^(?:N[I1L|]K|HIK)[:.]?$/i.test(w.text.trim()));
+  for(const a of anchors) {
+    const b=a.bbox, h=b.y1-b.y0, cy=(b.y0+b.y1)/2;
+    if(h<5) continue;
+    const near=words.filter(w=>w.bbox.x0>=b.x1 && Math.abs((w.bbox.y0+w.bbox.y1)/2-cy)<=h*.55 && /^[0-9OQDILSBZ|!\s:;.-]+$/i.test(w.text.trim()) && /\d/.test(w.text));
+    near.sort((x,y)=>x.bbox.x0-y.bbox.x0);
+    if(!near.length) continue;
+    const chunks=[];
+    for(const w of near) {
+      if(chunks.length && w.bbox.x0-chunks.at(-1).bbox.x1>h*1.3) break;
+      chunks.push(w);
+    }
+    const text=chunks.map(w=>w.text).join('');
+    if((text.match(/\d/g)||[]).length<9) continue;
+    const x0=Math.min(...chunks.map(w=>w.bbox.x0)), y0=Math.min(...chunks.map(w=>w.bbox.y0));
+    const x1=Math.max(...chunks.map(w=>w.bbox.x1)), y1=Math.max(...chunks.map(w=>w.bbox.y1));
+    if(x1-x0<h*6 || x1-x0>h*25) continue;
+    const x=Math.max(0,Math.floor(x0-h*.20)), y=Math.max(0,Math.floor(y0-h*.24));
+    const right=Math.min(W,Math.ceil(x1+h*.28)), bottom=Math.min(H,Math.ceil(y1+h*.24));
+    if(right-x>=60 && bottom-y>=8) return {x,y,w:right-x,h:bottom-y};
+  }
+  return null;
+}
+async function v21RecoverNik(worker, imageSource) {
+  const img=await loadImageElement(imageSource);
+  const base=document.createElement('canvas');
+  const ratio=Math.min(1,1800/Math.max(img.width,img.height));
+  base.width=Math.round(img.width*ratio);base.height=Math.round(img.height*ratio);
+  const ctx=base.getContext('2d',{willReadFrequently:true});ctx.drawImage(img,0,0,base.width,base.height);
+  await worker.setParameters({tessedit_pageseg_mode:'11',tessedit_char_whitelist:''});
+  const {data}=await worker.recognize(base);
+  const box=v21FindStrip(data,base.width,base.height);
+  if(!box) return [];
+  const pixels=ctx.getImageData(box.x,box.y,box.w,box.h);
+  const strip=document.createElement('canvas');strip.width=box.w;strip.height=box.h;
+  const sc=strip.getContext('2d'); const out=sc.createImageData(box.w,box.h);
+  const readings=[];
+  // Each threshold counts once. Nearest-neighbor enlargement preserves binary strokes.
+  for(const [threshold,scale] of [[110,3],[190,2],[130,3],[150,4],[170,2],[210,4]]) {
+    for(let i=0;i<pixels.data.length;i+=4){
+      const v=pixels.data[i+2]<threshold?0:255;
+      out.data[i]=out.data[i+1]=out.data[i+2]=v;out.data[i+3]=255;
+    }
+    sc.putImageData(out,0,0);
+    const c=document.createElement('canvas');c.width=box.w*scale+40;c.height=box.h*scale+40;
+    const cc=c.getContext('2d');cc.fillStyle='#fff';cc.fillRect(0,0,c.width,c.height);cc.imageSmoothingEnabled=false;
+    cc.drawImage(strip,20,20,box.w*scale,box.h*scale);
+    await worker.setParameters({tessedit_pageseg_mode:'13',tessedit_char_whitelist:'0123456789'});
+    const {data:r}=await worker.recognize(c);
+    const value=v2Nik(r.text);
+    if(value) readings.push({field:'nik',value,conf:r.confidence??0,family:'blue-'+threshold});
+  }
+  return readings;
+}
+
+// L'Rekap V2.2: recover clean candidates, retain review warnings.
+function v22Rank(rows,field,birthDate='') {
+  const groups=new Map();
+  for(const r of rows) {
+    if(r.field!==field) continue;
+    const value=field==='nik'?v2Nik(r.value):field==='customerName'?v2Name(r.value):r.value;
+    if(!value) continue;
+    const g=groups.get(value)||new Map(), conf=Math.max(0,Math.min(100,Number(r.conf)||0));
+    g.set(r.family||'unknown',Math.max(g.get(r.family||'unknown')??-1,conf));groups.set(value,g);
+  }
+  return [...groups].map(([value,g])=>{
+    const a=[...g.values()], high=Math.max(...a), count=a.length;
+    // Color thresholds are correlated; cap their aggregate weight.
+    const color=[...g].filter(([k])=>k.startsWith('blue-'));
+    const nonColor=[...g].filter(([k])=>!k.startsWith('blue-'));
+    let score=nonColor.reduce((s,[,c])=>s+18+c*.6,0)+color.sort((a,b)=>b[1]-a[1]).slice(0,2).reduce((s,[,c])=>s+18+c*.6,0);
+    if(field==='nik'&&birthDate&&/^\d{4}-\d{2}-\d{2}$/.test(birthDate)) {
+      const [y,m,d]=birthDate.split('-'), day=Number(value.slice(6,8));
+      if((day>40?day-40:day)===+d&&value.slice(8,10)===m&&value.slice(10,12)===y.slice(-2)) score+=12;
+    }
+    return {value,score,high,count};
+  }).sort((a,b)=>b.score-a.score||b.high-a.high);
+}
+function v22Choose(rows,field,birthDate='') {
+  const [a,b]=v22Rank(rows,field,birthDate);
+  if(!a) return '';
+  // An unopposed clean candidate is useful as a draft, even at low confidence.
+  // Conflicting near-ties remain blank; never manufacture a digit or letter.
+  if(!b) return a.value;
+  if(a.score-b.score>=15 && (a.count>=2||a.high>=70)) return a.value;
+  return '';
+}
+function v22Box(words,W,H) {
+  const anchors=words.filter(w=>w.bbox&&/^(?:N[I1L|]K|HIK)[:.]?$/i.test(w.text.trim()));
+  for(const a of anchors) {
+    const b=a.bbox,h=b.y1-b.y0,cy=(b.y0+b.y1)/2;
+    if(h<5) continue;
+    const near=words.filter(w=>w.bbox&&w.bbox.x0>=b.x1&&Math.abs((w.bbox.y0+w.bbox.y1)/2-cy)<=Math.max(h*.65,8)&&/^[0-9OQDILSBZC|!\s:;.-]+$/i.test(w.text.trim())&&/\d/.test(w.text)).sort((a,b)=>a.bbox.x0-b.bbox.x0);
+    const long=near.filter(w=>w.bbox.x1-w.bbox.x0>=h*3);
+    if(long.length){
+      const x=Math.min(...long.map(w=>w.bbox.x0)),y=Math.min(...long.map(w=>w.bbox.y0)),r=Math.max(...long.map(w=>w.bbox.x1)),bottom=Math.max(...long.map(w=>w.bbox.y1));
+      if(r-x>=60&&bottom-y>=8&&r<=W&&bottom<=H)return {x,y,w:r-x,h:bottom-y};
+    }
+    // Label is present even if all digits were missed. The next pass will read its row.
+    const x=Math.max(0,Math.round(b.x1+h*.65)), y=Math.max(0,Math.round(b.y0-h*.15));
+    const w=Math.min(W-x,Math.round(h*23)), sh=Math.min(H-y,Math.round(h*1.35));
+    if(w>=60&&sh>=8)return {x,y,w,h:sh};
+  }
+  return null;
+}
+async function v22Recover(worker,source,fields) {
+  const img=await loadImageElement(source), c=document.createElement('canvas');
+  const scale=Math.min(1,1800/Math.max(img.width,img.height));c.width=Math.round(img.width*scale);c.height=Math.round(img.height*scale);
+  const ctx=c.getContext('2d',{willReadFrequently:true});ctx.drawImage(img,0,0,c.width,c.height);
+  const rows=[];let box=null;
+  for(const [family,psm] of [['original-block','6'],['original-sparse','11']]) {
+    try {
+      await worker.setParameters({tessedit_pageseg_mode:psm,tessedit_char_whitelist:'',preserve_interword_spaces:'1'});
+      const {data}=await worker.recognize(c);
+      rows.push(...v2Read(data).filter(r=>r.value&&fields.includes(r.field)).map(r=>({...r,family})));
+      if(!box)box=v22Box(data.words||[],c.width,c.height);
+      // Sparse OCR may separate label and value into different lines.
+      const words=(data.words||[]).filter(w=>w.bbox&&w.text);
+      for(const a of words.filter(w=>/^(?:NAMA|NAME)[:.]?$/i.test(w.text.trim()))) {
+        const b=a.bbox,h=b.y1-b.y0,cy=(b.y0+b.y1)/2;
+        const next=words.filter(w=>w.bbox.x0>=b.x1&&Math.abs((w.bbox.y0+w.bbox.y1)/2-cy)<=h*.55).sort((a,b)=>a.bbox.x0-b.bbox.x0);
+        const value=v2Name(next.map(w=>w.text).join(' '));
+        if(value&&fields.includes('customerName'))rows.push({field:'customerName',value,conf:Math.min(...next.map(w=>Number(w.confidence)||0)),family});
+      }
+    } catch { /* keep prior evidence */ }
+  }
+  if(fields.includes('customerName')||fields.includes('birthDate')) {
+    try {
+      const b=detectKtpCardBounds(c);
+      if(b.w>=200&&b.h>=120) {
+        const left=document.createElement('canvas'), w=Math.round(b.w*.72), h=Math.round(b.h*.94), up=Math.min(2,1500/w);
+        left.width=Math.round(w*up);left.height=Math.round(h*up);
+        const lc=left.getContext('2d',{willReadFrequently:true});lc.drawImage(c,b.x,b.y,w,h,0,0,left.width,left.height);
+        const px=lc.getImageData(0,0,left.width,left.height);
+        for(let i=0;i<px.data.length;i+=4){const v=px.data[i+2];px.data[i]=px.data[i+1]=px.data[i+2]=v;}lc.putImageData(px,0,0);
+        await worker.setParameters({tessedit_pageseg_mode:'6',tessedit_char_whitelist:'',preserve_interword_spaces:'1'});
+        const {data}=await worker.recognize(left);
+        rows.push(...v2Read(data).filter(r=>r.value&&r.field!=='nik'&&fields.includes(r.field)).map(r=>({...r,family:'color-left'})));
+      }
+    }catch{}
+  }
+  if(!box&&fields.includes('nik')) {
+    // Only use a geometrical fallback when the existing card detector returns a card-like rectangle.
+    try {const b=detectKtpCardBounds(c);if(b.w/b.h>1.35&&b.w/b.h<1.85&&b.w>=240&&b.h>=140)box={x:Math.round(b.x+b.w*.25),y:Math.round(b.y+b.h*.16),w:Math.round(b.w*.47),h:Math.round(b.h*.085)};}catch{}
+  }
+  if(box&&fields.includes('nik')) {
+    for(const [margin,threshold,up] of [[0,110,3],[0,190,2],[.15,150,3],[.15,110,3],[.25,190,2],[.25,150,3]]) {
+      try {
+        const pad=Math.round(box.h*margin),x=Math.max(0,box.x-pad),y=Math.max(0,box.y-pad),w=Math.min(c.width-x,box.w+2*pad),h=Math.min(c.height-y,box.h+2*pad);
+        if(w<60||h<8)continue;
+        const pixels=ctx.getImageData(x,y,w,h),strip=document.createElement('canvas');strip.width=w;strip.height=h;
+        const sc=strip.getContext('2d');for(let i=0;i<pixels.data.length;i+=4){const v=pixels.data[i+2]<threshold?0:255;pixels.data[i]=pixels.data[i+1]=pixels.data[i+2]=v;pixels.data[i+3]=255;}sc.putImageData(pixels,0,0);
+        const out=document.createElement('canvas');out.width=w*up+40;out.height=h*up+40;const oc=out.getContext('2d');oc.fillStyle='#fff';oc.fillRect(0,0,out.width,out.height);oc.imageSmoothingEnabled=false;oc.drawImage(strip,20,20,w*up,h*up);
+        await worker.setParameters({tessedit_pageseg_mode:'13',tessedit_char_whitelist:'0123456789'});
+        const {data}=await worker.recognize(out),value=v2Nik(data.text);
+        if(value)rows.push({field:'nik',value,conf:data.confidence??0,family:'blue-'+threshold});
+      }catch{}
+    }
+  }
+  return rows;
+}
+
