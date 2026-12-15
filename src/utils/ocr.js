@@ -3932,6 +3932,7 @@ async function v3LocalEnhance(source,best,context){
     const confidence=Number(r.confidence)||0;
     if(confidence<.75)continue;
     for(const hit of v2Read({text,confidence:confidence*100}))if(hit.value&&pool[hit.field])pool[hit.field].push({value:hit.value,confidence});
+    if(r.nikBand&&confidence>=.94){const v=v2Nik(text);if(v&&isValidIndonesianNIKStructure(v))pool.nik.push({value:v,confidence});}
     if(r.kind!=='value')continue;
     if(V2_LABELS.nik.test(parent)){const v=v2Nik(text);if(v)pool.nik.push({value:v,confidence});}
     if(V2_LABELS.customerName.test(parent)){const v=v2Name(text);if(v)pool.customerName.push({value:v,confidence});}
