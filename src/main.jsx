@@ -33,7 +33,15 @@ if (import.meta.env.PROD && 'serviceWorker' in navigator) {
       later.type = 'button';
       later.textContent = 'Nanti';
       later.style.cssText = 'padding:8px 12px;margin-top:8px;margin-left:8px';
-      later.onclick = () => { banner.remove(); banner = null; };
+      // Keep an update action available after postponing, rather than hiding it permanently.
+      later.onclick = () => {
+        const collapsed = message.hidden;
+        message.hidden = !collapsed;
+        refresh.hidden = !collapsed;
+        later.textContent = collapsed ? 'Nanti' : 'Update tersedia';
+        banner.style.left = collapsed ? '12px' : 'auto';
+        banner.style.maxWidth = collapsed ? '440px' : '180px';
+      };
       banner.append(message, refresh, later);
       document.body.appendChild(banner);
     },
