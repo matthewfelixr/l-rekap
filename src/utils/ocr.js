@@ -3105,7 +3105,12 @@ function parseRekeningFromText(rawText) {
 export async function extractTextFromImage(imageSource, mode = 'rekening', onProgress) {
   let worker = null;
   try {
+    const localAssets=new URL(import.meta.env.BASE_URL+'ocr-assets/v3/tess/',location.origin).href;
     worker = await createWorker('eng', 1, {
+      workerPath: localAssets+'worker.min.js',
+      corePath: localAssets+'core/',
+      langPath: localAssets+'lang/',
+      workerBlobURL: false,
       logger: (m) => {
         if (m.status === 'recognizing text' && onProgress) {
           onProgress(Math.round(m.progress * 100));
@@ -3327,6 +3332,7 @@ async function extractKtpV2(worker,imageSource) {
   const v24Context={scans:[]};
   try { await v23Enhance(worker,imageSource,evidence,best,v24Context); } catch { /* retain V2.2 output */ }
   try { await v24Enhance(worker,imageSource,evidence,best,v24Context); } catch { /* retain V2.3 output */ }
+  try { await v3LocalEnhance(imageSource,best,v24Context); } catch { best.warnings.push('Model OCR lokal belum tersedia; menggunakan Tesseract lokal.'); }
   best.warnings=[...new Set(best.warnings)];
   if(best.nik && !isValidIndonesianNIKStructure(best.nik)) best.warnings.push('Struktur NIK tidak sesuai; periksa foto asli.');
   if(best.nik && best.birthDate) {
@@ -3911,5 +3917,32 @@ async function v24Enhance(worker,source,evidence,best,context){
     }
     const name=v23NameDecision(evidence,best.customerName);
     if(name&&name!==best.customerName){best.customerName=name;best.warnings.push('Nama hasil pembacaan ulang; cocokkan ejaan dan spasi dengan foto asli.');}
+  }
+}
+
+async function v3LocalEnhance(source,best,context){
+  const {localModelRead}=await import('./localModel.js');
+  let c=context.canvas;
+  if(!c){const img=await loadImageElement(source);c=document.createElement('canvas');const scale=Math.min(1,1800/Math.max(img.width,img.height));c.width=Math.round(img.width*scale);c.height=Math.round(img.height*scale);c.getContext('2d').drawImage(img,0,0,c.width,c.height);}
+  const card=context.card||detectKtpCardBounds(c);
+  const rows=await localModelRead(c,card);
+  const pool={nik:[],customerName:[],birthDate:[]};
+  for(const r of rows){
+    const text=String(r.text||'').trim(), parent=String(r.rowText||text).trim();
+    const confidence=Number(r.confidence)||0;
+    if(confidence<.75)continue;
+    for(const hit of v2Read({text,confidence:confidence*100}))if(hit.value&&pool[hit.field])pool[hit.field].push({value:hit.value,confidence});
+    if(r.kind!=='value')continue;
+    if(V2_LABELS.nik.test(parent)){const v=v2Nik(text);if(v)pool.nik.push({value:v,confidence});}
+    if(V2_LABELS.customerName.test(parent)){const v=v2Name(text);if(v)pool.customerName.push({value:v,confidence});}
+    if(V2_LABELS.birthDate.test(parent)){const v=v2Date(text);if(v)pool.birthDate.push({value:v,confidence});}
+  }
+  for(const [field,label] of [['nik','NIK'],['customerName','Nama'],['birthDate','Tanggal lahir']]){
+    const candidates=[...new Map(pool[field].sort((a,b)=>a.confidence-b.confidence).map(r=>[r.value,r])).values()].sort((a,b)=>b.confidence-a.confidence);
+    const a=candidates[0];if(!a)continue;
+    if(candidates.length>1){best.warnings.push(label+' memiliki konflik pembacaan model lokal; periksa foto asli.');continue;}
+    if(best[field]===a.value)continue;
+    if(!best[field]&&a.confidence>=.85){best[field]=a.value;best.warnings.push(label+' hasil model lokal; cocokkan dengan foto asli.');}
+    else if(best[field])best.warnings.push(label+' berbeda antara model lokal dan Tesseract; periksa foto asli.');
   }
 }
