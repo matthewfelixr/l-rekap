@@ -6,7 +6,8 @@ export default defineConfig({
   plugins: [
     react(),
     VitePWA({
-      registerType: 'autoUpdate',
+      registerType: 'prompt',
+      injectRegister: null,
       includeAssets: ['favicon.ico', 'apple-touch-icon.png'],
       manifest: {
         name: "L' Rekap - KC Falatehan",
@@ -32,6 +33,9 @@ export default defineConfig({
       },
       workbox: {
         globPatterns: ['**/*.{js,mjs,css,html,ico,png,svg,wasm,onnx,json,gz}'],
+        // Workbox retires its own old precache entries; never touch application IndexedDB.
+        cleanupOutdatedCaches: true,
+        globIgnores: ['**/ocr-assets/v3/**'],
         maximumFileSizeToCacheInBytes: 32 * 1024 * 1024
       }
     })

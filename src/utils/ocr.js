@@ -1,4 +1,5 @@
 import { createWorker } from 'tesseract.js';
+import { APP_RELEASE, OCR_ASSET_VERSION, OCR_CACHE_PATH } from './ocrVersion.js';
 
 // 38 Kode Provinsi Resmi Kemendagri / Dukcapil
 const KNOWN_PROVINCE_CODES = new Set([
@@ -3105,12 +3106,13 @@ function parseRekeningFromText(rawText) {
 export async function extractTextFromImage(imageSource, mode = 'rekening', onProgress) {
   let worker = null;
   try {
-    const localAssets=new URL(import.meta.env.BASE_URL+'ocr-assets/v3/tess/',location.origin).href;
+    const localAssets=new URL(import.meta.env.BASE_URL+'ocr-assets/'+OCR_ASSET_VERSION+'/tess/',location.origin).href;
     worker = await createWorker('eng', 1, {
       workerPath: localAssets+'worker.min.js',
       corePath: localAssets+'core/',
       langPath: localAssets+'lang/',
       workerBlobURL: false,
+      cachePath: OCR_CACHE_PATH,
       logger: (m) => {
         if (m.status === 'recognizing text' && onProgress) {
           onProgress(Math.round(m.progress * 100));
@@ -3118,18 +3120,19 @@ export async function extractTextFromImage(imageSource, mode = 'rekening', onPro
       },
     });
 
-    if (mode === 'ktp') return await extractKtpV2(worker, imageSource);
+    if (mode === 'ktp') {
+      console.info('[L-Rekap OCR '+APP_RELEASE+'] Tesseract initialized');
+      return await extractKtpV2(worker, imageSource);
+    }
 
     const { primaryUrl, secondaryUrl } = await prepareImagesForOCR(imageSource, mode);
 
     if (mode === 'rekening') {
       const res1 = await worker.recognize(primaryUrl);
-      console.log('[L-Rekap OCR Pass 1]:', res1.data.text);
       let parsed = parseRekeningFromText(res1.data.text || '');
 
       if (parsed.accountNumber.length !== 13 && secondaryUrl) {
         const res2 = await worker.recognize(secondaryUrl);
-        console.log('[L-Rekap OCR Pass 2]:', res2.data.text);
         const parsed2 = parseRekeningFromText(res2.data.text || '');
 
         if (parsed2.accountNumber.length === 13) {
@@ -3332,7 +3335,7 @@ async function extractKtpV2(worker,imageSource) {
   const v24Context={scans:[]};
   try { await v23Enhance(worker,imageSource,evidence,best,v24Context); } catch { /* retain V2.2 output */ }
   try { await v24Enhance(worker,imageSource,evidence,best,v24Context); } catch { /* retain V2.3 output */ }
-  try { await v3LocalEnhance(imageSource,best,v24Context); } catch { best.warnings.push('Model OCR lokal belum tersedia; menggunakan Tesseract lokal.'); }
+  try { await v3LocalEnhance(imageSource,best,v24Context); } catch { console.warn('[L-Rekap OCR '+APP_RELEASE+'] Local model failed; Tesseract fallback'); best.warnings.push('Model OCR lokal belum tersedia; menggunakan Tesseract lokal.'); }
   best.warnings=[...new Set(best.warnings)];
   if(best.nik && !isValidIndonesianNIKStructure(best.nik)) best.warnings.push('Struktur NIK tidak sesuai; periksa foto asli.');
   if(best.nik && best.birthDate) {
@@ -3926,6 +3929,7 @@ async function v3LocalEnhance(source,best,context){
   if(!c){const img=await loadImageElement(source);c=document.createElement('canvas');const scale=Math.min(1,1800/Math.max(img.width,img.height));c.width=Math.round(img.width*scale);c.height=Math.round(img.height*scale);c.getContext('2d').drawImage(img,0,0,c.width,c.height);}
   const card=context.card||detectKtpCardBounds(c);
   const rows=await localModelRead(c,card);
+  console.info('[L-Rekap OCR '+APP_RELEASE+'] Local model inference completed', { rows: rows.length });
   const pool={nik:[],customerName:[],birthDate:[]};
   for(const r of rows){
     const text=String(r.text||'').trim(), parent=String(r.rowText||text).trim();
