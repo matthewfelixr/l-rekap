@@ -3323,6 +3323,8 @@ async function extractKtpV2(worker,imageSource) {
       }
     }
   }
+  // V2.3: recover missing NIK and restore name spacing from original pixels.
+  try { await v23Enhance(worker,imageSource,evidence,best); } catch { /* retain V2.2 output */ }
   if(best.nik && !isValidIndonesianNIKStructure(best.nik)) best.warnings.push('Struktur NIK tidak sesuai; periksa foto asli.');
   if(best.nik && best.birthDate) {
     const [y,m,d]=best.birthDate.split('-'), day=+best.nik.slice(6,8);
@@ -3543,5 +3545,160 @@ async function v22Recover(worker,source,fields) {
     }
   }
   return rows;
+}
+
+
+// L'Rekap OCR V2.3 — source-color row recovery and geometric name spacing.
+const v23Med = a => {const s=[...a].sort((x,y)=>x-y);return s.length?s[Math.floor(s.length/2)]:0;};
+const v23ValidBox = b => b&&[b.x0,b.y0,b.x1,b.y1].every(Number.isFinite)&&b.x1>b.x0&&b.y1>b.y0;
+const v23Height = b => b.y1-b.y0;
+const v23CY = b => (b.y0+b.y1)/2;
+const v23Compact = s => s.replace(/\s+/g,'');
+function v23GlyphName(symbols) {
+  const glyphs=(symbols||[]).filter(s=>v23ValidBox(s.bbox)&&String(s.text||'').trim()).sort((a,b)=>a.bbox.x0-b.bbox.x0);
+  if(glyphs.length<2||glyphs.some(s=>!/^\p{L}$|^[.'’\-]$/u.test(s.text)))return null;
+  const h=v23Med(glyphs.filter(s=>/^\p{L}$/u.test(s.text)).map(s=>v23Height(s.bbox)));
+  const cy=v23Med(glyphs.map(s=>v23CY(s.bbox)));
+  if(h<5||glyphs.some(s=>Math.abs(v23CY(s.bbox)-cy)>h*.65))return null;
+  const gaps=glyphs.slice(1).map((s,i)=>s.bbox.x0-glyphs[i].bbox.x1);
+  const base=v23Med(gaps.filter(g=>g>=0&&g<h*.24));
+  const limit=Math.max(h*.30,base*2.5,base+h*.16);
+  let text=glyphs[0].text, spaces=0;
+  for(let i=1;i<glyphs.length;i++){
+    if(gaps[i-1]>=limit){text+=' ';spaces++;}
+    text+=glyphs[i].text;
+  }
+  const value=v2Name(text);
+  return value?{value,spaces}:null;
+}
+function v23NameDecision(rows,previous='') {
+  const pool=rows.filter(r=>r.field==='customerName'&&v2Name(r.value));
+  // Compare spellings separately from whitespace. Count each source family once.
+  const groups=new Map();
+  for(const r of pool){const value=v2Name(r.value),key=v23Compact(value);const g=groups.get(key)||new Map();const family=r.family||'unknown';const old=g.get(family);if(!old||r.conf>old.conf)g.set(family,{...r,value});groups.set(key,g);}
+  const sorted=[...groups].map(([key,g])=>({key,rows:[...g.values()],score:[...g.values()].reduce((s,r)=>s+Math.max(10,Number(r.conf)||0),0)})).sort((a,b)=>b.score-a.score);
+  const prevKey=v23Compact(previous), a=sorted[0], b=sorted[1];
+  if(!a)return previous;
+  // Do not replace an existing spelling unless stronger evidence supports the new one.
+  const picked=previous&&a.key!==prevKey&&(!a.rows.some(r=>r.family.startsWith('v23-name'))||a.rows.length<2||a.score-(sorted.find(x=>x.key===prevKey)?.score||0)<45)?sorted.find(x=>x.key===prevKey):a;
+  if(!picked)return previous;
+  if(!previous&&b&&a.score-b.score<20)return '';
+  if(!previous&&a.rows.length===1&&a.rows[0].conf<35)return '';
+  const variants=pool.filter(r=>v23Compact(v2Name(r.value))===picked.key);
+  const visual=variants.filter(r=>r.geometry&&r.conf>=35&&r.family.startsWith('v23-name'));
+  // Spacing correction requires actual glyph gaps, never a dictionary or guessed word boundary.
+  const votes=new Map();
+  for(const r of visual){const s=v2Name(r.value),g=votes.get(s)||new Set();g.add(r.family.split('-')[2]);votes.set(s,g);}
+  const spatial=[...votes].sort((a,b)=>b[1].size-a[1].size);
+  if(spatial.length&&spatial[0][1].size>=2&&(!spatial[1]||spatial[0][1].size>spatial[1][1].size))return spatial[0][0];
+  // A single clear geometric split can restore spacing only when OCR text independently has that same spelling and spacing.
+  if(spatial.length===1&&variants.some(r=>!r.geometry&&v2Name(r.value)===spatial[0][0]&&!spatial[0][1].has(r.family.split('-')[2])))return spatial[0][0];
+  const explicit=new Map();
+  for(const r of variants.filter(r=>!r.geometry&&r.family.startsWith('v23-name')&&r.conf>=45)){const value=v2Name(r.value), modes=explicit.get(value)||new Set();modes.add(r.family.split('-')[2]);explicit.set(value,modes);}
+  const spaced=[...explicit].sort((a,b)=>b[1].size-a[1].size);
+  if(spaced[0]?.[1].size>=2&&(!spaced[1]||spaced[0][1].size>spaced[1][1].size))return spaced[0][0];
+  if(previous&&picked.key===prevKey)return previous;
+  return [...picked.rows].sort((a,b)=>b.conf-a.conf)[0].value;
+}
+function v23NikDecision(rows,previous='',birth=''){
+  const pool=rows.filter(r=>r.field==='nik'&&v2Nik(r.value));
+  const groups=new Map();
+  for(const r of pool){const value=v2Nik(r.value),g=groups.get(value)||new Map(),family=r.family||'unknown';const conf=Math.max(0,Math.min(100,Number(r.conf)||0));g.set(family,Math.max(g.get(family)??-1,conf));groups.set(value,g);}
+  const ranked=[...groups].map(([value,g])=>{
+    const extra=[...g].filter(([k])=>k.startsWith('v23-nik')), legacy=[...g].filter(([k])=>!k.startsWith('v23-nik'));
+    // At most two new views contribute. Multiple thresholds on one crop are correlated.
+    const a=extra.sort((a,b)=>b[1]-a[1]).slice(0,2), old=legacy.sort((a,b)=>b[1]-a[1]).slice(0,3);
+    let score=[...a,...old].reduce((s,[,c])=>s+18+c*.65,0);
+    if(birth&&/^\d{4}-\d{2}-\d{2}$/.test(birth)){const [y,m,d]=birth.split('-');const day=+value.slice(6,8);if((day>40?day-40:day)===+d&&value.slice(8,10)===m&&value.slice(10,12)===y.slice(-2))score+=8;}
+    return {value,score,high:Math.max(...g.values()),count:g.size,extra:extra.length};
+  }).sort((a,b)=>b.score-a.score||b.high-a.high);
+  const [a,b]=ranked;if(!a)return previous;
+  if(previous&&a.value!==previous){const prior=ranked.find(r=>r.value===previous);if(a.extra<2||a.score-(prior?.score||0)<35||a.high<45)return previous;}
+  if(previous&&a.value===previous)return previous;
+  if(!b)return a.value; // draft, flagged for review by caller
+  if(a.score-b.score>=18&&(a.count>=2||a.high>=75))return a.value;
+  return previous;
+}
+function v23RowBox(words,label,W,H){
+  const rx=label==='nik'?/^(?:N[I1L|]K|HIK)[:.]?$/i:/^(?:NAMA|NAME)[:.]?$/i;
+  const clean=words.filter(w=>v23ValidBox(w.bbox)&&w.text);
+  for(const a of clean.filter(w=>rx.test(w.text.trim())).sort((a,b)=>a.bbox.y0-b.bbox.y0)){
+    const b=a.bbox,h=v23Height(b),cy=v23CY(b);if(h<5)continue;
+    const same=clean.filter(w=>w.bbox.x0>=b.x1&&Math.abs(v23CY(w.bbox)-cy)<=h*.65).sort((a,b)=>a.bbox.x0-b.bbox.x0);
+    const colon=same.find(w=>/^[:;=]$/.test(w.text.trim()));
+    const next=clean.filter(w=>w.bbox.x0<b.x1+h&&w.bbox.y0>b.y0+h*.65&&w.bbox.y0<b.y0+h*4).sort((a,b)=>a.bbox.y0-b.bbox.y0)[0];
+    const x=Math.max(0,Math.floor(colon?colon.bbox.x1+1:b.x1+h*.15));
+    const y=Math.max(0,Math.floor(b.y0-h*.30));
+    const end=Math.min(H,Math.ceil(next?Math.min(next.bbox.y0-1,b.y1+h*.45):b.y1+h*.40));
+    // Retain room for missed first/last glyphs instead of trusting the OCR value's width.
+    const right=Math.min(W,Math.max(x+h*(label==='nik'?24:26),...same.map(w=>w.bbox.x1+h*.5)));
+    if(right-x>=h*3&&end-y>=5)return {x,y,w:right-x,h:end-y};
+  }
+  return null;
+}
+function v23Crop(c,b,mode,scale){
+  const x=Math.max(0,Math.floor(b.x)),y=Math.max(0,Math.floor(b.y)),w=Math.min(c.width-x,Math.ceil(b.w)),h=Math.min(c.height-y,Math.ceil(b.h));if(w<12||h<5)return null;
+  const raw=document.createElement('canvas');raw.width=w;raw.height=h;const rc=raw.getContext('2d',{willReadFrequently:true});rc.drawImage(c,x,y,w,h,0,0,w,h);
+  if(mode!=='original'){
+    const p=rc.getImageData(0,0,w,h),v=p.data;
+    for(let i=0;i<v.length;i+=4){const b=v[i+2];const n=mode==='blue'?b:b<Number(mode)?0:255;v[i]=v[i+1]=v[i+2]=n;v[i+3]=255;}rc.putImageData(p,0,0);
+  }
+  const s=Math.min(scale,2200/w,180/h),out=document.createElement('canvas');out.width=Math.ceil(w*s)+40;out.height=Math.ceil(h*s)+40;
+  const oc=out.getContext('2d');oc.fillStyle='#fff';oc.fillRect(0,0,out.width,out.height);oc.imageSmoothingEnabled=mode==='original'||mode==='blue';oc.imageSmoothingQuality='high';oc.drawImage(raw,20,20,w*s,h*s);return out;
+}
+async function v23Enhance(worker,source,evidence,best){
+  const image=await loadImageElement(source),c=document.createElement('canvas');const s=Math.min(1,2200/Math.max(image.width,image.height));c.width=Math.round(image.width*s);c.height=Math.round(image.height*s);if(!c.width||!c.height)return;
+  c.getContext('2d').drawImage(image,0,0,c.width,c.height);
+  let card=null;try{card=detectKtpCardBounds(c);}catch{}
+  const plausible=card&&card.w>=180&&card.h>=100&&card.w/card.h>1.25&&card.w/card.h<2.05;
+  const wantsNik=!best.nik||new Set(evidence.filter(r=>r.field==='nik'&&r.value).map(r=>r.value)).size>1;
+  const found={nik:[],customerName:[]};
+  // Locate labels on original color, avoiding the processed grayscale/Otsu coordinates.
+  for(const mode of ['11','6']){
+    try{
+      await worker.setParameters({tessedit_pageseg_mode:mode,tessedit_char_whitelist:'',preserve_interword_spaces:'1',tessedit_enable_doc_dict:'0'});
+      const {data}=await worker.recognize(c);
+      for(const hit of v2Read(data))if(hit.value)evidence.push({...hit,family:'v23-original-'+mode});
+      for(const key of ['nik','customerName']){const b=v23RowBox(data.words||[],key,c.width,c.height);if(b)found[key].push(b);}
+      if(found.customerName.length&&(!wantsNik||found.nik.length))break;
+    }catch{}
+  }
+  // Name: value-only crop. Stop before the portrait when card bounds are reliable.
+  for(const box of found.customerName.slice(0,1)){
+    const b={...box};if(plausible){const right=card.x+card.w*.735;if(right>b.x+b.h*2)b.w=Math.min(b.w,right-b.x);}
+    for(const [mode,psm] of [['original','7'],['blue','7'],['original','13']]){
+      try{
+        const crop=v23Crop(c,b,mode,3);if(!crop)continue;
+        await worker.setParameters({tessedit_pageseg_mode:psm,tessedit_char_whitelist:'',preserve_interword_spaces:'1',tessedit_enable_doc_dict:'0'});
+        const {data}=await worker.recognize(crop);const family='v23-name-'+mode+'-'+psm;
+        const raw=String(data.text||'').trim();if(!raw||raw.split(/\r?\n/).filter(x=>x.trim()).length!==1)continue;
+        const value=v2Name(raw);if(value)evidence.push({field:'customerName',value,conf:data.confidence??0,family});
+        const geom=v23GlyphName(data.symbols||[]);
+        if(value&&geom&&v23Compact(geom.value)===v23Compact(value))evidence.push({field:'customerName',value:geom.value,conf:data.confidence??0,family,geometry:true});
+      }catch{}
+    }
+  }
+  const name=v23NameDecision(evidence,best.customerName);
+  if(name&&name!==best.customerName){best.customerName=name;best.warnings.push('Nama hasil pembacaan ulang; cocokkan ejaan dan spasi dengan foto asli.');}
+  if(!wantsNik)return;
+  // Use anchored value row, plus overlapping layout windows to recover lost leading/trailing digits.
+  const boxes=found.nik.slice(0,1).map(b=>({...b}));
+  if(plausible){for(const [x,y,w,h] of [[.235,.145,.51,.11],[.235,.175,.51,.10],[.235,.17,.51,.075]])boxes.push({x:card.x+card.w*x,y:card.y+card.h*y,w:card.w*w,h:card.h*h});}
+  for(let bi=0;bi<boxes.length;bi++){
+    const b=boxes[bi];if(plausible){const right=card.x+card.w*.755;if(right>b.x+b.h*3)b.w=Math.min(b.w,right-b.x);}
+    for(const [mode,psm,up] of [['blue','7',3],['110','13',3],['190','13',2],['original','7',3],['150','13',3]]){
+      try{
+        const crop=v23Crop(c,b,mode,up);if(!crop)continue;
+        await worker.setParameters({tessedit_pageseg_mode:psm,tessedit_char_whitelist:'0123456789',preserve_interword_spaces:'1'});
+        const {data}=await worker.recognize(crop);const text=String(data.text||'').trim();if(text.split(/\r?\n/).filter(x=>x.trim()).length!==1)continue;
+        const value=v2Nik(text);if(value)evidence.push({field:'nik',value,conf:data.confidence??0,family:'v23-nik-'+(found.nik.length&&bi===0?'anchor':'layout')+'-'+(mode==='original'||mode==='blue'?mode:'binary')});
+      }catch{}
+    }
+    const newRows=evidence.filter(r=>r.field==='nik'&&r.family.startsWith('v23-nik'));
+    if(new Set(newRows.map(r=>r.value)).size===1&&new Set(newRows.map(r=>r.family)).size>=2)break;
+  }
+  const nik=v23NikDecision(evidence,best.nik,best.birthDate);
+  if(nik&&nik!==best.nik){best.nik=nik;best.warnings.push('NIK hasil recovery; periksa seluruh 16 digit pada foto asli.');}
+  if(best.nik&&new Set(evidence.filter(r=>r.field==='nik'&&r.value).map(r=>r.value)).size>1)best.warnings.push('Terdapat perbedaan pembacaan digit NIK; periksa angka pada foto asli.');
 }
 
