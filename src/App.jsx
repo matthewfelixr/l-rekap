@@ -162,6 +162,14 @@ export default function App() {
   const [linkedAccount, setLinkedAccount] = useState('');
   const [isScanning, setIsScanning] = useState(false);
   const [isScanningKtp, setIsScanningKtp] = useState(false);
+  const [ktpProgress, setKtpProgress] = useState({percent:0,stage:'Mempersiapkan foto'});
+  const [ktpElapsed, setKtpElapsed] = useState(0);
+  useEffect(() => {
+    if (!isScanningKtp) return;
+    const started=performance.now();
+    const timer=setInterval(()=>setKtpElapsed(Math.floor((performance.now()-started)/1000)),1000);
+    return ()=>clearInterval(timer);
+  },[isScanningKtp]);
   const [ktpScanStatus, setKtpScanStatus] = useState(null);
   const [scanProgress, setScanProgress] = useState(0);
   const [isExporting, setIsExporting] = useState(false);
@@ -325,7 +333,7 @@ export default function App() {
     }
   }
 
-  async function handlePhotoUpload(e, slot, mode) {
+  async function handlePhotoUpload(e, slot, mode, camera = false) {
     const file = e.target.files?.[0];
     if (!file) return;
 
@@ -333,13 +341,17 @@ export default function App() {
       if (ktpScanBusy.current) return;
       const token = ++ktpScanToken.current;
       ktpScanBusy.current = true;
+      setKtpProgress({percent:0,stage:'Mempersiapkan foto'});
+      setKtpElapsed(0);
       setIsScanningKtp(true);
       setKtpScanStatus(null);
       try {
         const croppedKtpBlob = await cropKtpCardImage(file);
         const [compressed, ktpResult] = await Promise.all([
           compressImage(croppedKtpBlob),
-          extractTextFromImage(file, 'ktp'), // OCR uses original photo, not compressed archive.
+          extractTextFromImage(file, 'ktp', (percent,stage) => {
+            if(token === ktpScanToken.current)setKtpProgress(prev=>({percent:Math.max(prev.percent,percent),stage:stage||prev.stage}));
+          }, {camera}), // OCR uses original photo, not compressed archive.
         ]);
         if (token !== ktpScanToken.current) return;
         setPhotoKtp(compressed);
@@ -901,7 +913,7 @@ export default function App() {
                     type="file"
                     accept="image/*"
                     capture="environment"
-                    onChange={(e) => handlePhotoUpload(e, 'ktp', 'ktp')}
+                    onChange={(e) => handlePhotoUpload(e, 'ktp', 'ktp', true)}
                     className="hidden"
                   />
                   <input
@@ -937,7 +949,7 @@ export default function App() {
                         <span className="font-semibold text-slate-800">Scan KTP Otomatis:</span>{' '}
                         {isScanningKtp ? (
                           <span className="text-blue-600 font-semibold inline-flex items-center gap-1">
-                            <Loader2 className="w-3 h-3 animate-spin" /> Membaca KTP...
+                            <Loader2 className="w-3 h-3 animate-spin" /> Membaca KTP... {ktpProgress.percent}%
                           </span>
                         ) : (
                           <span>Isi NIK, Nama, TTL & Alamat</span>
@@ -965,6 +977,19 @@ export default function App() {
                       </div>
                     </div>
                   )}
+
+                  {isScanningKtp && (
+                    <div className="mt-2 p-2.5 rounded-lg bg-blue-50 border border-blue-100 text-blue-800" role="status">
+                      <div className="flex items-center justify-between gap-2 text-[11px] font-semibold">
+                        <span>{ktpProgress.stage}</span><span>{ktpProgress.percent}%</span>
+                      </div>
+                      <div className="mt-2 h-1.5 rounded-full bg-blue-100 overflow-hidden" role="progressbar" aria-label="Tahap OCR KTP" aria-valuemin={0} aria-valuemax={100} aria-valuenow={ktpProgress.percent}>
+                        <div className="h-full bg-blue-600 rounded-full transition-all duration-300" style={{width:ktpProgress.percent+'%'}} />
+                      </div>
+                      <div className="mt-1 text-[10px] text-blue-700">Waktu berjalan: {ktpElapsed} detik · Persentase perkiraan tahap</div>
+                    </div>
+                  )}
+                  {!photoKtp && !isScanningKtp && <p className="mt-1 text-[10px] text-slate-500">Foto mendatar, penuhi bingkai dengan KTP, hindari pantulan cahaya dan pastikan angka NIK fokus.</p>}
 
                   {ktpScanStatus && (
                     <div
