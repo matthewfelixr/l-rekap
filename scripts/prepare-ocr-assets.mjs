@@ -5,9 +5,11 @@ import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
+import { OCR_ASSET_VERSION } from '../src/utils/ocrVersion.js';
 
 const root=resolve(dirname(fileURLToPath(import.meta.url)),'..');
-const target=join(root,'public','ocr-assets','v3');
+const target=join(root,'public','ocr-assets',OCR_ASSET_VERSION);
+const legacy=join(root,'public','ocr-assets','v3');
 const cache=join(root,'.ocr-build');
 const req=createRequire(join(root,'package.json'));
 const sha=b=>createHash('sha256').update(b).digest('hex');
@@ -87,6 +89,15 @@ for(const n of await readdir(core)){
 }
 await cp(join(installed,'@tesseract.js-data','eng','4.0.0_best_int','eng.traineddata.gz'),join(target,'tess','lang','eng.traineddata.gz'));
 await copyLicense(ort,'onnxruntime');await copyLicense(tess,'tesseract');await copyLicense(core,'tesseract-core');await copyLicense(join(installed,'@tesseract.js-data','eng'),'tessdata');
+// Reuse a previous manual download only after checking the pinned model checksum.
+// Runtime and language files are always copied from the pinned dependencies.
+for(const [name,expected] of [['rec.onnx',rec.hash],['det.onnx',det.hash]]){
+  const old=join(legacy,'models',name),dest=join(target,'models',name);
+  if(!(await exists(dest))&&await exists(old)){
+    const b=await readFile(old);
+    if(sha(b)===expected){await mkdir(dirname(dest),{recursive:true});await writeFile(dest,b);}
+  }
+}
 await download(rec,'inference.onnx',join(target,'models','rec.onnx'),rec.hash);
 await download(det,'inference.onnx',join(target,'models','det.onnx'),det.hash);
 const yaml=await download(rec,'inference.yml',join(cache,'rec.yml'));
