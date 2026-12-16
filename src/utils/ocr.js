@@ -3223,9 +3223,11 @@ export async function extractTextFromImage(imageSource, mode = 'rekening', onPro
       const result={nik:'',customerName:'',birthPlace:'',birthDate:'',gender:'',address:'',occupation:'',warnings:['Tesseract tidak berhasil; periksa hasil model lokal dengan foto asli.']};
       report(90,'Mencoba model OCR lokal');
       try{
-        await v3LocalEnhance(prepared?.source||imageSource,result,{});
+        const modelContext={suggestionEvidence:[]};
+        await v3LocalEnhance(prepared?.source||imageSource,result,modelContext);
         if(result.nik&&!isValidIndonesianNIKStructure(result.nik))result.nik='';
         if(result.nik&&result.birthDate&&!v24DateMatchesNik(result.birthDate,result.nik))result.warnings.push('NIK dan tanggal lahir berbeda; periksa keduanya.');
+        attachKtpSuggestions(result,[],{},modelContext.suggestionEvidence);
       }catch{result.warnings.push('Model OCR lokal juga gagal; isi manual atau foto ulang.');}
       report(99,'Menyelesaikan hasil');
       return result;
@@ -3330,6 +3332,39 @@ async function v2Focus(worker,url,line,field) {
   }
   return out;
 }
+// Expose observed alternatives only, without changing the selected OCR result.
+function attachKtpSuggestions(best,evidence=[],other={},model=[]){
+  const fields=['nik','customerName','birthDate','birthPlace','gender','address','occupation'];
+  const suggestions={};
+  for(const field of fields){
+    const rows=[...evidence.filter(r=>r.field===field),...model.filter(r=>r.field===field),...(other[field]||[]).map(r=>({...r,family:'secondary'}))];
+    const groups=new Map();
+    for(const r of rows){
+      const value=String(r.value||'').trim().replace(/\s+/g,' ');
+      const conf=Number(r.conf);
+      if(!value||!Number.isFinite(conf)||conf<55||value.length>240)continue;
+      if(field==='nik'&&!isValidIndonesianNIKStructure(value))continue;
+      if(field==='birthDate'&&(!/^\d{4}-\d{2}-\d{2}$/.test(value)||!Number.isFinite(Date.parse(value))||new Date(value).toISOString().slice(0,10)!==value))continue;
+      if(field==='gender'&&!['Laki-laki','Perempuan'].includes(value))continue;
+      const key=value.toUpperCase(),g=groups.get(key)||{value,score:0,families:new Map()};
+      const family=r.family||'unknown';
+      g.families.set(family,Math.max(g.families.get(family)||0,conf));
+      g.score=[...g.families.values()].reduce((a,b)=>a+b,0);
+      groups.set(key,g);
+    }
+    const ranked=[...groups.values()].sort((a,b)=>b.score-a.score);
+    // A matching single result needs no UI. A missing result or genuine
+    // disagreement remains selectable and requires manual review.
+    const current=String(best[field]||'').trim().toUpperCase();
+    if(ranked.some(r=>r.value.toUpperCase()!==current)){
+      const options=ranked.slice(0,3).map(r=>r.value);
+      if(options.length)suggestions[field]=options;
+    }
+  }
+  best.suggestions=suggestions;
+  return best;
+}
+
 async function extractKtpV2(worker,imageSource,report=()=>{},allowFast=true) {
   report(2,'Menyiapkan potongan teks');
   const p=await buildKtpPasses(imageSource);
@@ -3371,7 +3406,8 @@ async function extractKtpV2(worker,imageSource,report=()=>{},allowFast=true) {
     if(strong&&probe.customerName.includes(' ')&&isValidIndonesianNIKStructure(probe.nik)&&v24DateMatchesNik(probe.birthDate,probe.nik)){
       report(41,'Memverifikasi identitas dengan model lokal');
       try{
-        const verified=await v3LocalEnhance(imageSource,probe,{});
+        const modelContext={suggestionEvidence:[]};
+        const verified=await v3LocalEnhance(imageSource,probe,modelContext);
         if(verified===3&&!probe.warnings.length){
           for(const [key,arr] of Object.entries(other)){
             const sorted=arr.sort((a,b)=>arr.filter(x=>x.value===b.value).length-arr.filter(x=>x.value===a.value).length||b.conf-a.conf);
@@ -3379,7 +3415,7 @@ async function extractKtpV2(worker,imageSource,report=()=>{},allowFast=true) {
           }
           console.info('[L-Rekap OCR '+APP_RELEASE+'] Verified fast path');
           report(100,'Identitas terverifikasi');
-          return probe;
+          return attachKtpSuggestions(probe,evidence,other,modelContext.suggestionEvidence);
         }
       }catch{/* retain the full recovery path */}
     }
@@ -3423,7 +3459,7 @@ async function extractKtpV2(worker,imageSource,report=()=>{},allowFast=true) {
     }
   }
   // V2.3: recover missing NIK and restore name spacing from original pixels.
-  const v24Context={scans:[]};
+  const v24Context={scans:[],suggestionEvidence:[]};
   report(75,'Memeriksa digit dan spasi nama');
   try { await v23Enhance(worker,imageSource,evidence,best,v24Context); } catch { /* retain V2.2 output */ }
   report(84,'Memperjelas karakter yang meragukan');
@@ -3442,7 +3478,7 @@ async function extractKtpV2(worker,imageSource,report=()=>{},allowFast=true) {
   }
   for(const [key,label] of [['nik','NIK'],['customerName','Nama'],['birthDate','Tanggal lahir']]) if(!best[key]) best.warnings.push(`${label} belum cukup konsisten; isi atau periksa manual.`);
   report(100,'Hasil pembacaan siap');
-  return best;
+  return attachKtpSuggestions(best,evidence,other,v24Context.suggestionEvidence);
 }
 
 // Re-read only disputed digits, using padded glyph crops from two distinct strip images.
@@ -4040,6 +4076,7 @@ async function v3LocalEnhance(source,best,context){
   }
   for(const [field,label] of [['nik','NIK'],['customerName','Nama'],['birthDate','Tanggal lahir']]){
     const candidates=[...new Map(pool[field].sort((a,b)=>a.confidence-b.confidence).map(r=>[r.value,r])).values()].sort((a,b)=>b.confidence-a.confidence);
+    if(context.suggestionEvidence)for(const r of candidates)context.suggestionEvidence.push({field,value:r.value,conf:r.confidence*100,family:'onnx'});
     const a=candidates[0];if(!a)continue;
     if(candidates.length>1){best.warnings.push(label+' memiliki konflik pembacaan model lokal; periksa foto asli.');continue;}
     if(best[field]===a.value){if(a.confidence>=(field==='nik'?.94:.90))verified++;continue;}
