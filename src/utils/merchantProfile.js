@@ -1,65 +1,112 @@
-// Pure merchant parser; never infer tax IDs, phone numbers or bundling from other digits.
+// Label-scoped Merchant OCR; never infer one identifier from another.
 const labels = [
-  ['mid', /^(?:nomor|no\.?)\s+merchant(?:\s*\(\s*mid\s*\))?\b|^mid\b/i],
+  ['emailStatus', /^(?:status\s+(?:verifikasi\s+)?email(?:\s+outlet)?|verifikasi\s+email)\b/i],
+  ['mid', /^(?:(?:nomor|no\.?)\s+merchant\b(?:\s*\(\s*mid\s*\))?|mid\b)/i],
   ['outletId', /^(?:id\s+outlet|outlet\s+id)\b/i],
   ['outletName', /^nama\s+outlet\b/i],
+  ['outletType', /^(?:tipe|jenis)\s+outlet\b/i],
   ['businessType', /^jenis\s+usaha\b/i],
   ['scale', /^skala\s+usaha\b/i],
   ['category', /^kategori\s+usaha\b/i],
   ['status', /^status\s+registrasi\b/i],
-  ['settlementAccount', /^(?:nomor|no\.?)\s+rekening\s+penampungan\b/i],
+  ['settlementAccount', /^(?:nomor|no\.?)\s+rekening(?:\s+penampungan)?\b/i],
+  ['outletEmail', /^email(?:\s+outlet)?\b/i],
+  ['outletPhone', /^(?:nomor|no\.?)\s+(?:handphone|hand\s+phone|hp|telepon|ponsel)(?:\s+outlet)?\b/i],
+  ['outletAddress', /^alamat\s+outlet\b/i],
   ['accountHolder', /^nama\s+pemilik\s+rekening\b/i]
 ];
-const identify = s => labels.find(([,rx]) => rx.test(s));
-const clean = s => String(s||'').normalize('NFC').replace(/\s+/g,' ').trim();
-function candidate(field, value) {
-  const s=clean(value).replace(/^[\s:;=@©®?•|]+|[\s:;=@©®?•|]+$/g,'');
-  if(field==='mid') {
-    // Format observed in the supplied profile; do not repair or guess OCR digits.
-    const m=s.match(/^E\s*(?:\d\s*){12}(?=\s*(?:$|[©®?@|]))/i);
-    return m?m[0].replace(/\s/g,'').toUpperCase():'';
+const critical=new Set(['outletId','outletName','settlementAccount','outletEmail','outletPhone','mid']);
+const clean=s=>String(s||'').normalize('NFC').replace(/\s+/g,' ').trim();
+const strip=s=>clean(s).replace(/^[\s:;=@©®?•|✓✔]+|[\s:;©®?•|✓✔]+$/g,'');
+const identify=s=>labels.find(([,rx])=>rx.test(s));
+const stop=s=>identify(s)||/^[<€‹©®@\s]*?(?:profil\s+outlet|info\s+outlet|nama\s+resmi|pastikan\s+data)\b/i.test(s);
+const badge=s=>{const m=strip(s).match(/^(sudah\s+terverifikasi|belum\s+terverifikasi|terverifikasi)$/i);return m?m[1]:'';};
+function candidate(field,value){
+  const s=strip(value);
+  if(!s||stop(s)||s.length>200||/[.…]{2,}$/.test(s))return '';
+  if(field==='mid')return /^E\d{12}$/i.test(s.replace(/\s/g,''))?s.replace(/\s/g,'').toUpperCase():'';
+  if(field==='outletId')return /^(?=.{5,32}$)(?=.*\d)[A-Z0-9][A-Z0-9_-]*$/i.test(s)?s.toUpperCase():'';
+  if(field==='settlementAccount')return /^(?:\d[ \t]*){13}$/.test(s)?s.replace(/\s/g,''):'';
+  if(field==='outletPhone'){
+    const n=s.replace(/[\s()-]/g,'');
+    return /^(?:08\d{8,11}|\+628\d{8,11}|628\d{8,11})$/.test(n)?n:'';
   }
-  if(field==='outletId') {
-    const t=s.toUpperCase();
-    return /^[A-Z]{2,5}-[A-Z0-9]{2,5}-\d{2,5}$/.test(t)?t:'';
-  }
-  if(field==='settlementAccount') {
-    const m=s.match(/^((?:\d[ \t]*){13})(?=$|\s+(?:[a-z]{1,3}[)\]]?|[©®?@|])$)/i);
-    return m?m[1].replace(/\s/g,''):'';
-  }
-  if(field==='status') {
-    const m=s.match(/^(?:tidak\s+aktif|aktif|nonaktif|pending|terdaftar)\b/i);
-    return m?clean(s):'';
-  }
-  if(!s||s.length>140||identify(s)||/^(?:profil outlet|info outlet|nama resmi|pastikan data)\b/i.test(s)||!/\p{L}/u.test(s))return '';
+  if(field==='outletEmail')return /^[A-Z0-9.!#$%&'*+/=?^_~-]+@[A-Z0-9-]+(?:\.[A-Z0-9-]+)*\.[A-Z]{2,}$/i.test(s)?s:'';
+  if(field==='emailStatus')return badge(s);
+  if(field==='status')return /^(?:tidak\s+aktif|aktif|nonaktif|pending|terdaftar)\b/i.test(s)?s:'';
+  if(badge(s)||!/\p{L}/u.test(s)||/^(?:standar)$/i.test(s)&&field==='outletName')return '';
   return s;
 }
-export function parseMerchantProfile(text) {
-  const lines=String(text||'').split(/\r?\n/).map(clean).filter(Boolean), hits={};
-  const add=(k,v)=>{if(v)(hits[k]??=new Set()).add(v);};
-  for(let i=0;i<lines.length;i++){
-    const line=lines[i], found=identify(line);
+// Accept optional per-line clipping metadata from the OCR adapter.
+// A missing/invalid value after a recognized label is incomplete, not a guess.
+export function parseMerchantProfile(input){
+  const rows=(Array.isArray(input)?input:String(input||'').split(/\r?\n/).map(text=>({text})))
+    .map(r=>typeof r==='string'?{text:clean(r)}:{...r,text:clean(r.text)}).filter(r=>r.text);
+  const hits={}, incomplete=new Set(), conflicts=new Set();
+  const add=(key,value)=>{if(value)(hits[key]??=new Map()).set(value.toUpperCase(),value);};
+  for(let i=0;i<rows.length;i++){
+    const row=rows[i],found=identify(row.text);
     if(!found)continue;
-    const [field,rx]=found;
-    let rest=line.replace(rx,'').replace(/^\s*\(\s*mid\s*\)/i,'');
-    let value=candidate(field,rest);
-    if(!value&&lines[i+1]&&!identify(lines[i+1]))value=candidate(field,lines[i+1]);
-    add(field,value);
+    const [key,rx]=found;
+    let rest=row.text.replace(rx,'');
+    let j=i,raw=strip(rest);
+    // Ignore only recognized icon noise next to a label, not partially read text.
+    if(!raw||/^[iI@©®?()]{1,3}$/.test(raw)){
+      j=i+1;raw=rows[j]?.text||'';
+      if(!raw||stop(raw)||rows[j]?.clipped){incomplete.add(key);continue;}
+    }
+    if(row.clipped||rows[j]?.clipped){incomplete.add(key);continue;}
+    let value=candidate(key,raw);
+    if(!value){incomplete.add(key);continue;}
+    if(key==='outletAddress'){
+      // Multiline address ends at the next recognized label; do not absorb UI footer text.
+      const tail=[];
+      for(let k=j+1;k<Math.min(rows.length,j+4);k++){
+        if(stop(rows[k].text)||badge(rows[k].text))break;
+        if(rows[k].clipped){incomplete.add(key);value='';break;}
+        if(!/^(?:jl\.?|jalan|rt\b|rw\b|kel\.?|kec\.?|kota\b|kab\.?|prov\.?|[A-Z][\p{L}\d .,-]{3,})/iu.test(rows[k].text))break;
+        if(candidate('outletPhone',rows[k].text)||candidate('outletEmail',rows[k].text)||/^\d{5,}$/.test(rows[k].text))break;
+        tail.push(rows[k].text);
+      }
+      if(value)value=[value,...tail].join(', ');
+    }
+    if(key==='outletEmail'||key==='status'){
+      const next=rows[j+1];
+      if(next&&!next.clipped&&badge(next.text)){
+        if(key==='outletEmail')add('emailStatus',badge(next.text));
+        else value+=' · '+badge(next.text);
+      }
+    }
+    add(key,value);
   }
-  // Backwards compatibility: exact legacy outlet ID on its own line only.
-  // Never use arbitrary free text or a plain bank account as outlet ID.
-  for(const line of lines)if(/^[A-Z]{2,5}-[A-Z0-9]{2,5}-\d{2,5}$/i.test(line))add('outletId',line.toUpperCase());
-  return Object.fromEntries(Object.entries(hits).filter(([,values])=>values.size===1).map(([k,v])=>[k,[...v][0]]));
+  // Unlabelled standalone "Standar" is not evidence of outlet type.
+  if(!hits.outletType&&rows.slice(0,8).some(r=>/^standar$/i.test(r.text)))incomplete.add('outletType');
+  const fields={};
+  for(const [k,v] of Object.entries(hits)){
+    if(v.size>1)conflicts.add(k);
+    else if(!incomplete.has(k))fields[k]=[...v.values()][0];
+  }
+  return {fields,incomplete:[...incomplete],conflicts:[...conflicts]};
 }
-export function mergeMerchantPasses(passes) {
-  const fields={}, conflicts=[];
+export function mergeMerchantPasses(passes){
+  const fields={},conflicts=new Set(),incomplete=new Set(),candidates={};
   for(const [key] of labels){
-    const values=passes.map(p=>p[key]).filter(Boolean);
-    const unique=[...new Map(values.map(v=>[v.toLocaleUpperCase('id-ID'),v])).values()];
-    if(unique.length===1)fields[key]=unique[0];
-    else if(unique.length>1)conflicts.push(key);
+    const values=passes.map(p=>p.fields?.[key]).filter(Boolean);
+    const unique=[...new Map(values.map(v=>[v.toUpperCase(),v])).values()];
+    if(unique.length>1||passes.some(p=>p.conflicts?.includes(key))){conflicts.add(key);continue;}
+    if(unique.length===1){
+      if(critical.has(key)&&values.length<2){incomplete.add(key);candidates[key]=unique[0];}
+      else fields[key]=unique[0];
+    }else if(passes.some(p=>p.incomplete?.includes(key)))incomplete.add(key);
   }
-  return {fields,conflicts};
+  // A value labelled two different ways is not safely mapped.
+  for(const a of ['settlementAccount','outletPhone','outletId','mid']){
+    for(const b of ['settlementAccount','outletPhone','outletId','mid']){
+      if(a!==b&&fields[a]&&fields[b]&&fields[a]===fields[b]){conflicts.add(a);conflicts.add(b);}
+    }
+  }
+  for(const key of conflicts){delete fields[key];delete candidates[key];}
+  return {fields,conflicts:[...conflicts],incomplete:[...incomplete],candidates};
 }
 // Find the largest light, low-saturation component (phone screen).
 // Small thumbnails only; map the rectangle back to original pixels for recognition.
