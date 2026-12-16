@@ -104,3 +104,21 @@ export async function clearExportedRecords() {
   }
   await tx.done;
 }
+
+// Delete only records from the explicitly confirmed export snapshot.
+// A record edited after export, a draft, or a different acquisition type is retained.
+export async function deleteExportedBatch(type, snapshot) {
+  if(!['livin','merchant'].includes(type)||!Array.isArray(snapshot)||!snapshot.length)return 0;
+  const db=await initDB();
+  const tx=db.transaction(STORE_NAME,'readwrite');
+  let deleted=0;
+  for(const entry of snapshot){
+    const current=await tx.store.get(entry.id);
+    if(current&&current.type===type&&current.status==='ready'&&entry.updatedAt&&current.updatedAt===entry.updatedAt){
+      await tx.store.delete(entry.id);
+      deleted++;
+    }
+  }
+  await tx.done;
+  return deleted;
+}

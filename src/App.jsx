@@ -34,11 +34,13 @@ import {
   compressImage,
   saveAcquisition,
   getAllAcquisitions,
-  deleteAcquisition
+  deleteAcquisition,
+  deleteExportedBatch
 } from './db/storage';
 import { extractTextFromImage, isValidIndonesianNIKStructure, cropKtpCardImage } from './utils/ocr';
 import { exportLivinBulkExcel, exportMerchantData } from './utils/exporter';
-import { scanMerchantProfile } from './utils/merchantOCR';
+import { scanMerchantProfile, merchantScreenPreview } from './utils/merchantOCR';
+import { filterRecap, recapDay, recapDateLabel, recapTime, maskRecap } from './utils/recapView.js';
 
 const DEFAULT_PRODUCTS = [
   'Tabungan Simpanan Pelajar',
@@ -103,6 +105,16 @@ function formatDisplayDate(isoDate) {
 
 export default function App() {
   const [view, setView] = useState('home');
+  const [recapFilters,setRecapFilters]=useState({tab:'all',query:'',status:'all',product:'all',date:'all',from:'',to:'',sort:'new'});
+  const [recapLimit,setRecapLimit]=useState(20);
+  function changeRecapFilter(key,value){
+    setRecapFilters(prev=>({...prev,[key]:value,...(key==='tab'?{product:'all'}:{})}));
+    setRecapLimit(20);
+  }
+  function resetRecapFilters(){
+    setRecapFilters({tab:'all',query:'',status:'all',product:'all',date:'all',from:'',to:'',sort:'new'});
+    setRecapLimit(20);
+  }
   const [records, setRecords] = useState([]);
   const [storageStatus, setStorageStatus] = useState({ persisted: false, usageMB: '0' });
   const [salesName, setSalesName] = useState(() => localStorage.getItem('lrekap_sales_name') || 'Sales KC Falatehan');
@@ -177,8 +189,19 @@ export default function App() {
     return ()=>clearInterval(timer);
   },[isScanningKtp]);
   const [ktpScanStatus, setKtpScanStatus] = useState(null);
+  const [ktpSuggestions,setKtpSuggestions]=useState({});
   const [scanProgress, setScanProgress] = useState(0);
   const [isExporting, setIsExporting] = useState(false);
+  const [exportedBatches,setExportedBatches]=useState({livin:[],merchant:[]});
+  const [bulkDeleting,setBulkDeleting]=useState(false);
+  const [merchantPreview,setMerchantPreview]=useState(null);
+  const [showOriginalPreview,setShowOriginalPreview]=useState(false);
+  useEffect(()=>{
+    let active=true;
+    setMerchantPreview(null);setShowOriginalPreview(false);
+    if(view==='form-merchant'&&photo1)merchantScreenPreview(photo1).then(v=>{if(active)setMerchantPreview(v);}).catch(()=>{});
+    return ()=>{active=false;};
+  },[view,photo1]);
 
   const [copyItem, setCopyItem] = useState(null);
   const [copiedField, setCopiedField] = useState('');
@@ -246,6 +269,83 @@ export default function App() {
   }
 
   // Keep uncertain OCR candidates local and editable; never auto-commit a guess.
+  function fieldStatus(value,required=false){
+    const filled=Boolean(String(value||'').trim());
+    return <span className={'ml-2 text-[10px] font-medium '+(filled?'text-emerald-700':required?'text-red-600':'text-slate-500')}>{filled?'✓ Terisi':required?'Belum diisi':'Kosong'}</span>;
+  }
+
+  // Merchant presentation only: reflect existing save rules without adding restrictions.
+  function merchantFieldState(value,required=false,invalid=false){
+    if(invalid)return 'invalid';
+    if(!String(value??'').trim())return required?'required':'empty';
+    return 'filled';
+  }
+
+  function merchantInputStyle(value,required=false,invalid=false){
+    const state=merchantFieldState(value,required,invalid);
+    return 'w-full rounded-xl border px-3 py-2.5 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-200 disabled:opacity-60 '+({
+      invalid:'border-red-400 bg-red-50/70',
+      required:'border-red-400 bg-red-50/70',
+      empty:'border-amber-400 bg-amber-50/60',
+      filled:'border-emerald-400 bg-emerald-50/40'
+    }[state]);
+  }
+
+  function merchantFieldStatus(value,required=false,invalid=false){
+    const state=merchantFieldState(value,required,invalid);
+    return <span className={'ml-2 inline-flex items-center gap-1 text-[10px] font-medium '+(state==='filled'?'text-emerald-700':state==='empty'?'text-amber-800':'text-red-700')}>
+      {state==='filled'?<><CheckCircle2 className="w-3 h-3"/> Terisi</>:state==='invalid'?'Periksa format':state==='required'?'Wajib diisi':'Opsional · belum diisi'}
+    </span>;
+  }
+
+  const merchantIdentityInvalid=Boolean(nik.trim())&&!(idType==='NPWP'?/^\d{15,16}$/.test(nik):idType==='NIB'?/^\d{13}$/.test(nik):idType==='KTP'?isValidIndonesianNIKStructure(nik):false);
+  const merchantAccountInvalid=Boolean(settlementAccountNumber)&&!/^\d{13}$/.test(settlementAccountNumber);
+  const merchantFieldsForProgress=[
+    ['Tipe Identitas',idType,Boolean(nik.trim())],
+    ['Nomor Identitas',nik,Boolean(idType),merchantIdentityInvalid],
+    ['Tanggal PT Berdiri',birthDate],
+    ['Nama Outlet',customerName],
+    ['Level Outlet',merchantProfile.type],
+    ['Jenis Usaha',occupation],
+    ['Nomor Rekening',settlementAccountNumber,false,merchantAccountInvalid],
+    ['Nama Pemilik Rekening',merchantProfile.accountHolder],
+    ['Email Outlet',email],
+    ['Status Verifikasi Email',merchantProfile.emailStatus],
+    ['Nomor Handphone Outlet',phone],
+    ['Alamat Outlet',address],
+    ['ID Outlet / Merchant ID',ocrValue||merchantProfile.mid,true]
+  ];
+
+  function renderMerchantCompleteness(){
+    const rows=merchantFieldsForProgress.map(([label,value,required,invalid])=>({label,state:merchantFieldState(value,required,invalid)}));
+    const filled=rows.filter(r=>r.state==='filled').length;
+    const blocking=rows.filter(r=>['required','invalid'].includes(r.state));
+    const optional=rows.filter(r=>r.state==='empty');
+    return <div className="mb-4 rounded-xl border border-slate-200 bg-slate-50 p-3 space-y-2 text-xs">
+      <div className="flex justify-between items-center font-bold text-slate-800"><span>Kelengkapan data Merchant</span><span>{filled}/{rows.length}</span></div>
+      <div role="progressbar" aria-label="Kelengkapan data Merchant" aria-valuemin={0} aria-valuemax={rows.length} aria-valuenow={filled} className="h-2 rounded-full bg-slate-200 overflow-hidden">
+        <div className="h-full rounded-full bg-emerald-600 transition-all" style={{width:(filled/rows.length*100)+'%'}}/>
+      </div>
+      {blocking.length>0?<p className="text-red-700"><b>Perlu dilengkapi / diperbaiki:</b> {blocking.map(r=>r.label).join(', ')}.</p>:<p className="text-emerald-700 flex items-center gap-1"><CheckCircle2 className="w-4 h-4"/> Field wajib dan format yang diperiksa sudah sesuai.</p>}
+      {optional.length>0&&<p className="text-amber-800"><b>{optional.length} field opsional belum diisi:</b> {optional.map(r=>r.label).join(', ')}. Boleh dikosongkan jika tidak tersedia.</p>}
+      <p className="text-slate-500">Indikator terisi bukan verifikasi data. Cocokkan hasil OCR dengan foto asli.</p>
+    </div>;
+  }
+
+  function renderKtpSuggestions(field,value,setter) {
+    const options=ktpSuggestions[field]||[];
+    if(idType!=='KTP'||!photoKtp||!options.length)return null;
+    return <div className="mt-1.5 space-y-1 text-xs text-amber-900">
+      <p>Alternatif OCR — belum otomatis diterapkan. Tekan pilihan untuk mengisi, lalu cocokkan dengan foto.</p>
+      {options.map((option,i)=><button type="button" key={i} disabled={isScanningKtp}
+        aria-pressed={value===option} onClick={()=>setter(option)}
+        className={'block w-full text-left rounded-md border px-2 py-2 break-words '+(value===option?'border-amber-600 bg-amber-100':'border-amber-200 bg-white')}>
+        <span className="block text-[10px] font-bold text-amber-800 mb-1">{value===option?'✓ Sedang terisi':'＋ Gunakan hasil ini'}</span>
+        {field==='birthDate'?formatDisplayDate(option):option}
+      </button>)}
+    </div>;
+  }
+
   function merchantCandidateOptions(key) {
     const review = merchantScan?.reviewOptions?.[key];
     const raw = merchantScan?.candidates?.[key];
@@ -259,13 +359,14 @@ export default function App() {
     if (!options.length) return null;
     return (
       <div className="mt-1.5 space-y-1 text-xs text-amber-900">
-        <p>Pilih hasil OCR yang sesuai foto, lalu koreksi manual jika perlu.</p>
+        <p>Alternatif OCR — tekan pilihan untuk mengisi kolom. Tetap cocokkan dengan foto.</p>
         {options.map(({key,text},i)=>(
           <button type="button" key={key+'-'+i} disabled={isScanning}
             aria-pressed={value===text}
             onClick={()=>onSelect(text,key)}
             className={'block w-full text-left border rounded-md px-2.5 py-2 break-words '+(value===text?'border-amber-600 bg-amber-100 font-semibold':'border-amber-300 bg-white hover:bg-amber-50')}>
             {keys.length>1 && <span className="block text-[10px] text-slate-500">{key==='mid'?'MID':'ID Outlet'}</span>}
+            <span className="block text-[10px] font-bold text-amber-800 mb-1">{value===text?'✓ Sedang terisi':'＋ Gunakan hasil ini'}</span>
             {text}
           </button>
         ))}
@@ -274,6 +375,7 @@ export default function App() {
   }
 
   function resetForm(targetType = 'livin') {
+    setKtpSuggestions({});
     merchantScanToken.current++;
     merchantBusy.current=false;
     setMerchantScan(null);
@@ -284,7 +386,7 @@ export default function App() {
     setPhoto1(null);
     setPhoto2(null);
     setPhotoKtp(null);
-    setIdType(targetType === 'livin' ? 'KTP' : 'NPWP');
+    setIdType(targetType === 'livin' ? 'KTP' : '');
     setNik('');
     setCustomerName('');
     setPhone('');
@@ -317,6 +419,7 @@ export default function App() {
   }
 
   function openEditDraft(item) {
+    setKtpSuggestions({});
     merchantScanToken.current++;
     merchantBusy.current=false;
     setMerchantScan(null);
@@ -329,7 +432,7 @@ export default function App() {
     setPhoto1(item.photo1 || null);
     setPhoto2(item.photo2 || null);
     setPhotoKtp(item.photoKtp || null);
-    setIdType(item.idType || (item.type === 'livin' ? 'KTP' : 'NPWP'));
+    setIdType(item.type === 'livin' ? (item.idType||'KTP') : (item.nik ? (item.idType||'') : ''));
     setNik(item.nik || '');
     setCustomerName(item.customerName || '');
     setPhone(item.phone || '');
@@ -384,6 +487,7 @@ export default function App() {
 
     if (slot === 'ktp') {
       if (ktpScanBusy.current) return;
+      setKtpSuggestions({});
       const token = ++ktpScanToken.current;
       ktpScanBusy.current = true;
       setKtpProgress({percent:0,stage:'Mempersiapkan foto'});
@@ -400,6 +504,7 @@ export default function App() {
         ]);
         if (token !== ktpScanToken.current) return;
         setPhotoKtp(compressed);
+        setKtpSuggestions(ktpResult?.suggestions||{});
         const detectedNik = /^\d{16}$/.test(ktpResult?.nik || '') ? ktpResult.nik : '';
         // Candidate only: the existing ready validation still blocks invalid NIK.
         // Do not mix a new KTP with the previous customer's identity fields.
@@ -555,6 +660,12 @@ export default function App() {
     }
 
     if (type === 'merchant' && status === 'ready') {
+      if ((idType&&!nik.trim())||(!idType&&nik.trim())) {
+        alert('Pilih tipe identitas dan isi nomornya, atau kosongkan keduanya.');return;
+      }
+      if(nik.trim()&&!(idType==='NPWP'?/^\d{15,16}$/.test(nik):idType==='NIB'?/^\d{13}$/.test(nik):idType==='KTP'?isValidIndonesianNIKStructure(nik):false)){
+        alert('Nomor identitas tidak sesuai tipe yang dipilih. Periksa kembali.');return;
+      }
       if (settlementAccountNumber && !/^\d{13}$/.test(settlementAccountNumber)) {
         alert('Nomor rekening penampungan harus 13 digit. Periksa foto atau kosongkan jika belum tersedia.');
         return;
@@ -613,40 +724,57 @@ export default function App() {
     }
   }
 
+  function rememberExport(type,source,ids){
+    const selected=new Set(ids);
+    const snapshot=source.filter(r=>selected.has(r.id)).map(r=>({id:r.id,updatedAt:r.updatedAt}));
+    setExportedBatches(prev=>({...prev,[type]:snapshot}));
+  }
+
   async function handleExportLivin(batchSize, withProofs) {
     setIsExporting(true);
     try {
-      const exportedIds = await exportLivinBulkExcel(livinReadys, batchSize, withProofs);
-      if (
-        exportedIds.length > 0 &&
-        confirm(`Berhasil mengunduh ${exportedIds.length} data Excel Livin'! Hapus ${exportedIds.length} data yang sudah diekspor ini dari memori HP?`)
-      ) {
-        for (const id of exportedIds) {
-          await deleteAcquisition(id);
-        }
-        await refreshData();
-      }
-    } finally {
-      setIsExporting(false);
-    }
+      const source=livinReadys.slice();
+      const ids=await exportLivinBulkExcel(source,batchSize,withProofs);
+      rememberExport('livin',source,ids);
+    } catch {alert('Ekspor gagal. Data tetap tersimpan.');}
+    finally {setIsExporting(false);}
   }
 
   async function handleExportMerchant(withProofs) {
     setIsExporting(true);
     try {
-      const exportedIds = await exportMerchantData(merchantReadys, salesName, withProofs);
-      if (
-        exportedIds.length > 0 &&
-        confirm(`Berhasil mengunduh ${exportedIds.length} data Merchant! Bersihkan data Merchant yang sudah diekspor?`)
-      ) {
-        for (const id of exportedIds) {
-          await deleteAcquisition(id);
-        }
-        await refreshData();
-      }
-    } finally {
-      setIsExporting(false);
-    }
+      const source=merchantReadys.slice();
+      const ids=await exportMerchantData(source,salesName,withProofs);
+      rememberExport('merchant',source,ids);
+    } catch {alert('Ekspor gagal. Data tetap tersimpan.');}
+    finally {setIsExporting(false);}
+  }
+
+  async function handleDeleteExportBatch(type){
+    if(isExporting||bulkDeleting)return;
+    const snapshot=exportedBatches[type]||[];
+    if(!snapshot.length)return;
+    const label=type==='livin'?"Livin'":"Merchant";
+    if(!confirm('Hapus hingga '+snapshot.length+' data '+label+' dari ekspor terakhir? Pastikan file sudah berhasil disimpan dan diperiksa. Draf, data baru dan data yang diedit setelah ekspor tidak dihapus. Tindakan ini tidak dapat dibatalkan.'))return;
+    setBulkDeleting(true);
+    try{
+      const count=await deleteExportedBatch(type,snapshot);
+      setExportedBatches(prev=>({...prev,[type]:[]}));
+      await refreshData();
+      alert(count+' data dihapus.');
+    }catch{alert('Penghapusan gagal. Periksa kembali daftar data.');}
+    finally{setBulkDeleting(false);}
+  }
+
+  function renderBulkDelete(type){
+    const count=exportedBatches[type]?.length||0;
+    return <div className="mt-3 pt-3 border-t border-slate-200">
+      <p className="text-[11px] text-slate-600 mb-2">Unduh tidak menghapus data. Periksa file unduhan sebelum menghapus batch terakhir.</p>
+      <button type="button" disabled={!count||isExporting||bulkDeleting} onClick={()=>handleDeleteExportBatch(type)}
+        className="w-full rounded-xl border border-red-300 text-red-700 bg-white py-2.5 text-xs font-semibold flex justify-center items-center gap-2 disabled:opacity-40">
+        <Trash2 className="w-4 h-4"/> Hapus batch ekspor terakhir ({count})
+      </button>
+    </div>;
   }
 
   function handleCopyText(label, text) {
@@ -685,6 +813,10 @@ export default function App() {
   }
 
   const totalDuplicates = records.filter(isRecordDuplicate).length;
+  const filteredRecap=view==='rekap'?filterRecap(records,recapFilters):[];
+  const visibleRecap=filteredRecap.slice(0,recapLimit);
+  const recapProducts=[...new Set([...productList,...records.filter(r=>r.type==='livin').map(r=>r.productName||'Tabungan Now')])];
+  const recapRangeInvalid=recapFilters.date==='range'&&recapFilters.from&&recapFilters.to&&recapFilters.from>recapFilters.to;
 
   return (
     <div className="min-h-screen max-w-md mx-auto bg-white shadow-xl flex flex-col justify-between relative">
@@ -898,7 +1030,7 @@ export default function App() {
             {/* Key Validation (Nomor Rekening) */}
             <div>
               <label className="flex items-center justify-between text-xs font-bold text-slate-800 mb-1">
-                <span>Key Validation (Nomor Rekening) *</span>
+                <span>Key Validation (Nomor Rekening) <span className="text-red-600">*</span>{fieldStatus(ocrValue,true)}</span>
                 <span className="text-[11px] font-normal text-slate-400">{ocrValue.length} digit</span>
               </label>
               <div className="relative">
@@ -932,7 +1064,7 @@ export default function App() {
               <div className="grid grid-cols-3 gap-2.5">
                 <div>
                   <label className="block text-xs font-bold text-slate-800 mb-1">
-                    Tipe ID *
+                    Tipe ID <span className="text-red-600">*</span>
                   </label>
                   <select
                     value={idType}
@@ -940,6 +1072,7 @@ export default function App() {
                     onChange={(e) => {
                       setIdType(e.target.value);
                       setPhotoKtp(null);
+                      setKtpSuggestions({});
                       if (nikAutoFilled) { setGender(''); setBirthDate(''); }
                       setNik('');
                       setNikAutoFilled(false);
@@ -957,7 +1090,7 @@ export default function App() {
 
                 <div className="col-span-2">
                   <label className="flex items-center justify-between text-xs font-bold text-slate-800 mb-1">
-                    <span>{idType === 'KTP' ? 'Nomor Identitas (NIK) *' : 'Nomor Paspor *'}</span>
+                    <span>{idType === 'KTP' ? 'Nomor Identitas (NIK)' : 'Nomor Paspor'} <span className="text-red-600">*</span>{fieldStatus(nik,true)}</span>
                     {idType === 'KTP' && (
                       <span className={`text-[11px] font-semibold ${nik.length === 16 ? 'text-emerald-600' : 'text-slate-400'}`}>
                         {nik.length}/16
@@ -974,6 +1107,7 @@ export default function App() {
                     placeholder={idType === 'KTP' ? 'Ketik 16 digit / Scan KTP' : 'Contoh: C1234567'}
                     className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 font-mono text-sm font-semibold uppercase text-slate-900 focus:outline-none focus:border-blue-600"
                   />
+                  {renderKtpSuggestions('nik',nik,handleLivinIdInput)}
                 </div>
               </div>
 
@@ -1017,6 +1151,7 @@ export default function App() {
                         disabled={isScanningKtp}
                         onClick={() => {
                           setPhotoKtp(null);
+                          setKtpSuggestions({});
                           setKtpScanStatus(null);
                         }}
                         className="absolute bottom-2 right-2 p-1.5 bg-white/95 rounded-lg shadow border border-slate-200 text-slate-700 hover:text-red-600"
@@ -1091,7 +1226,7 @@ export default function App() {
             {/* Nama Lengkap* */}
             <div>
               <label className="block text-xs font-bold text-slate-800 mb-1">
-                Nama Lengkap *
+                Nama Lengkap <span className="text-red-600">*</span>{fieldStatus(customerName,true)}
               </label>
               <input
                 type="text"
@@ -1101,12 +1236,13 @@ export default function App() {
                 placeholder={idType === 'KTP' ? 'Sesuai KTP' : 'Sesuai Paspor'}
                 className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm font-semibold uppercase text-slate-900 focus:outline-none focus:border-blue-600"
               />
+                  {renderKtpSuggestions('customerName',customerName,setCustomerName)}
             </div>
 
             {/* No HP* */}
             <div>
               <label className="block text-xs font-bold text-slate-800 mb-1">
-                No HP *
+                No HP <span className="text-red-600">*</span>{fieldStatus(phone,true)}
               </label>
               <input
                 type="tel"
@@ -1121,7 +1257,7 @@ export default function App() {
             {/* Nama Produk* */}
             <div>
               <div className="flex items-center justify-between mb-1">
-                <label className="text-xs font-bold text-slate-800">Nama Produk *</label>
+                <label className="text-xs font-bold text-slate-800">Nama Produk <span className="text-red-600">*</span>{fieldStatus(productName,true)}</label>
                 <button
                   type="button"
                   onClick={() => setShowAddProduct(!showAddProduct)}
@@ -1165,7 +1301,7 @@ export default function App() {
             {/* Inisiatif* */}
             <div>
               <div className="flex items-center justify-between mb-1">
-                <label className="text-xs font-bold text-slate-800">Inisiatif *</label>
+                <label className="text-xs font-bold text-slate-800">Inisiatif <span className="text-red-600">*</span>{fieldStatus(initiative,true)}</label>
                 <button
                   type="button"
                   onClick={() => setShowAddInitiative(!showAddInitiative)}
@@ -1264,6 +1400,7 @@ export default function App() {
                       <option value="Laki-laki">Laki-laki</option>
                       <option value="Perempuan">Perempuan</option>
                     </select>
+                  {renderKtpSuggestions('gender',gender,v=>{setGender(v);setNikAutoFilled(false);})}
                   </div>
 
                   <div>
@@ -1277,6 +1414,7 @@ export default function App() {
                       onChange={(e) => setBirthDate(e.target.value)}
                       className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-semibold text-slate-800"
                     />
+                  {renderKtpSuggestions('birthDate',birthDate,v=>{setBirthDate(v);setNikAutoFilled(false);})}
                   </div>
                 </div>
 
@@ -1292,6 +1430,7 @@ export default function App() {
                     placeholder="Contoh: JAKARTA"
                     className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-semibold uppercase text-slate-800"
                   />
+                  {renderKtpSuggestions('birthPlace',birthPlace,setBirthPlace)}
                 </div>
 
                 <div>
@@ -1319,6 +1458,7 @@ export default function App() {
                     placeholder="Alamat domisili / sesuai identitas"
                     className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-medium uppercase text-slate-800"
                   />
+                  {renderKtpSuggestions('address',address,setAddress)}
                 </div>
 
                 <div>
@@ -1333,6 +1473,7 @@ export default function App() {
                     placeholder="Contoh: Karyawan Swasta / Pelajar / Wiraswasta"
                     className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-medium uppercase text-slate-800"
                   />
+                  {renderKtpSuggestions('occupation',occupation,setOccupation)}
                 </div>
               </div>
             )}
@@ -1398,7 +1539,8 @@ export default function App() {
             />
             {photo1 ? (
               <div className="relative rounded-xl overflow-hidden border border-slate-200 bg-slate-50">
-                <img src={photo1} alt="ID Outlet" className="w-full h-36 object-cover" />
+                <img src={showOriginalPreview?photo1:(merchantPreview||photo1)} alt="Profil Outlet" className="block w-full h-auto object-contain" />
+                {merchantPreview&&<button type="button" onClick={()=>setShowOriginalPreview(v=>!v)} className="absolute top-2 left-2 bg-white/95 rounded-lg px-3 py-2 text-xs font-semibold shadow">{showOriginalPreview?'Lihat crop layar':'Lihat foto asli'}</button>}
                 <button
                   type="button"
                   disabled={isScanning}
@@ -1508,30 +1650,52 @@ export default function App() {
 
           {/* Merchant-only flat profile form */}
           <div className="space-y-3 mb-5">
+            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <label className="block text-xs font-bold mb-1">Tipe Identitas{nik.trim()&&<span className="text-red-600"> *</span>}{merchantFieldStatus(idType,Boolean(nik.trim()))}</label>
+                <select value={idType} onChange={e=>{setIdType(e.target.value);setNik('');}} className={merchantInputStyle(idType,Boolean(nik.trim()))}>
+                  <option value="">-- Opsional --</option>
+                  {MERCHANT_ID_TYPES.map(t=><option key={t} value={t}>{t}</option>)}
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-bold mb-1">Nomor {idType==='KTP'?'NIK':idType||'Identitas'}{idType&&<span className="text-red-600"> *</span>}{merchantFieldStatus(nik,Boolean(idType),merchantIdentityInvalid)}</label>
+                <input type="text" inputMode="numeric" disabled={!idType} maxLength={idType==='NIB'?13:16} value={nik} onChange={e=>setNik(e.target.value.replace(/\D/g,''))} placeholder={idType?"Isi manual":"Pilih tipe dahulu"} aria-invalid={merchantIdentityInvalid} className={merchantInputStyle(nik,Boolean(idType),merchantIdentityInvalid)}/>
+                {idType&&<p className={'mt-1 text-[11px] '+((idType==='NPWP'?[15,16].includes(nik.length):idType==='NIB'?nik.length===13:nik.length===16&&isValidIndonesianNIKStructure(nik))?'text-emerald-700':'text-amber-700')}>
+                  {nik.length}/{idType==='NPWP'?'15–16':idType==='NIB'?13:16} digit · {idType==='KTP'?'NIK dengan struktur valid':idType==='NPWP'?'15 atau 16 digit':'13 digit'}
+                </p>}
+              </div>
+            </div>
+            <div>
+              <label className="block text-xs font-bold mb-1">Tanggal PT Berdiri{merchantFieldStatus(birthDate)}</label>
+              <input type="date" value={birthDate} onChange={e=>setBirthDate(e.target.value)} className={merchantInputStyle(birthDate)}/>
+            </div>
             {[
               ['outletName','Nama Outlet',customerName,setCustomerName,'text'],
               ['outletType','Level Outlet',merchantProfile.type||'',v=>setMerchantField('type',v),'text'],
               ['businessType','Jenis Usaha',occupation,setOccupation,'text'],
               ['settlementAccount','Nomor Rekening',settlementAccountNumber,v=>setSettlementAccountNumber(v.replace(/\D/g,'').slice(0,13)),'tel'],
+              ['accountHolder','Nama Pemilik Rekening',merchantProfile.accountHolder||'',v=>setMerchantField('accountHolder',v),'text'],
               ['outletEmail','Email Outlet',email,setEmail,'email'],
               ['emailStatus','Status Verifikasi Email',merchantProfile.emailStatus||'',v=>setMerchantField('emailStatus',v),'text'],
               ['outletPhone','Nomor Handphone Outlet',phone,setPhone,'tel'],
               ['outletAddress','Alamat Outlet',address,setAddress,'textarea']
             ].map(([field,label,value,setter,type])=>(
               <div key={label}>
-                <label className="block text-xs font-bold text-slate-800 mb-1">{label}</label>
-                {type==='textarea'?<textarea rows={3} value={value} onChange={e=>setter(e.target.value)} placeholder={label} className="w-full px-3 py-2.5 rounded-xl border border-slate-300 text-sm" />:
-                <input type={type} value={value} onChange={e=>setter(e.target.value)} placeholder={label} className="w-full px-3 py-2.5 rounded-xl border border-slate-300 text-sm" />}
+                <label className="block text-xs font-bold text-slate-800 mb-1">{label}{merchantFieldStatus(value,false,field==='settlementAccount'&&merchantAccountInvalid)}</label>
+                {type==='textarea'?<textarea rows={3} value={value} onChange={e=>setter(e.target.value)} placeholder={label} aria-invalid={field==='settlementAccount'&&merchantAccountInvalid} className={merchantInputStyle(value,false,field==='settlementAccount'&&merchantAccountInvalid)} />:
+                <input type={type} value={value} onChange={e=>setter(e.target.value)} placeholder={label} aria-invalid={field==='settlementAccount'&&merchantAccountInvalid} className={merchantInputStyle(value,false,field==='settlementAccount'&&merchantAccountInvalid)} />}
+                {field==='settlementAccount'&&merchantAccountInvalid&&<p className="mt-1 text-xs text-red-700">Nomor rekening harus 13 digit.</p>}
                 {renderMerchantCandidates([field],value,setter)}
               </div>
             ))}
             <div>
-              <label className="block text-xs font-bold text-slate-800 mb-1">ID Outlet / Merchant ID *</label>
+              <label className="block text-xs font-bold text-slate-800 mb-1">ID Outlet / Merchant ID <span className="text-red-600">*</span>{merchantFieldStatus(ocrValue||merchantProfile.mid,true)}</label>
               <input type="text" value={ocrValue||merchantProfile.mid||''} onChange={e=>{
                 const v=e.target.value.toUpperCase();
                 if(!ocrValue&&merchantProfile.mid){setMerchantField('mid',v);}
                 else setOcrValue(v);
-              }} placeholder="ID Outlet atau MID" className="w-full px-3 py-2.5 rounded-xl border border-amber-300 bg-amber-50/30 font-mono text-sm font-bold" />
+              }} placeholder="ID Outlet atau MID" className={merchantInputStyle(ocrValue||merchantProfile.mid,true)+' font-mono font-bold'} />
               {renderMerchantCandidates(ocrValue?['outletId']:merchantProfile.mid?['mid']:['outletId','mid'],ocrValue||merchantProfile.mid||'',(value,key)=>{
                 if(key==='mid')setMerchantField('mid',value.toUpperCase());
                 else setOcrValue(value.toUpperCase());
@@ -1539,6 +1703,7 @@ export default function App() {
             </div>
           </div>
 
+          {renderMerchantCompleteness()}
           <div className="space-y-2.5">
             <button
               disabled={isScanning}
@@ -1645,6 +1810,7 @@ export default function App() {
                 </span>
               </button>
             </div>
+            {renderBulkDelete('livin')}
           </div>
 
           {/* KARTU ARSIP & FOTO BUKTI LIVIN' MERCHANT */}
@@ -1675,21 +1841,77 @@ export default function App() {
                   <Download className="w-3.5 h-3.5" /> Excel + Foto ZIP
                 </button>
               </div>
+              {renderBulkDelete('merchant')}
             </div>
           )}
 
           {/* RINCIAN DATA + TOMBOL SALIN UNTUK LIVIN & MERCHANT */}
           {records.length > 0 && (
             <div>
-              <h3 className="text-sm font-bold text-slate-700 mb-2.5">
-                Rincian Data ({livinDrafts.length} Draf Livin' • {merchantDrafts.length} Draf Merchant)
-              </h3>
+              <div className="flex items-center justify-between mb-3">
+                <h3 className="text-base font-bold text-slate-800">Rincian Data</h3>
+                <span className="text-xs text-slate-500">{records.length} data</span>
+              </div>
+              <div className="space-y-3 mb-4">
+                <div role="group" aria-label="Jenis akuisisi" className="grid grid-cols-3 gap-1 rounded-xl bg-slate-100 p-1">
+                  {[['all','All',records.length],['livin',"Livin'",livinReadys.length+livinDrafts.length],['merchant','Merchant',merchantReadys.length+merchantDrafts.length]].map(([key,label,count])=>(
+                    <button key={key} type="button" aria-pressed={recapFilters.tab===key} onClick={()=>changeRecapFilter('tab',key)}
+                      className={'rounded-lg py-2 px-1 text-xs font-semibold transition '+(recapFilters.tab===key?'bg-blue-700 text-white shadow-sm':'text-slate-600 hover:bg-white')}>
+                      {label} ({count})
+                    </button>
+                  ))}
+                </div>
+                <div>
+                  <label htmlFor="recap-search" className="sr-only">Cari data akuisisi</label>
+                  <input id="recap-search" type="search" autoComplete="off" value={recapFilters.query} onChange={e=>changeRecapFilter('query',e.target.value)} placeholder="Cari nama, rekening, ID Outlet..."
+                    className="w-full rounded-xl border border-slate-300 px-3 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-blue-200"/>
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <label className="text-xs font-semibold text-slate-600">Status
+                    <select value={recapFilters.status} onChange={e=>changeRecapFilter('status',e.target.value)} className="mt-1 w-full rounded-lg border border-slate-300 bg-white p-2 text-xs text-slate-800">
+                      <option value="all">Semua status</option><option value="draft">Draf</option><option value="ready">Siap Input</option>
+                    </select>
+                  </label>
+                  <label className="text-xs font-semibold text-slate-600">Tanggal input
+                    <select value={recapFilters.date} onChange={e=>changeRecapFilter('date',e.target.value)} className="mt-1 w-full rounded-lg border border-slate-300 bg-white p-2 text-xs text-slate-800">
+                      <option value="all">Semua tanggal</option><option value="today">Hari ini</option><option value="yesterday">Kemarin</option><option value="range">Rentang tanggal</option>
+                    </select>
+                  </label>
+                  {recapFilters.date==='range'&&<>
+                    <label className="min-w-0 text-xs font-semibold text-slate-600">Dari
+                      <input type="date" value={recapFilters.from} onChange={e=>changeRecapFilter('from',e.target.value)} className="mt-1 min-w-0 w-full rounded-lg border border-slate-300 bg-white p-2 text-xs"/>
+                    </label>
+                    <label className="min-w-0 text-xs font-semibold text-slate-600">Sampai
+                      <input type="date" value={recapFilters.to} onChange={e=>changeRecapFilter('to',e.target.value)} className="mt-1 min-w-0 w-full rounded-lg border border-slate-300 bg-white p-2 text-xs"/>
+                    </label>
+                  </>}
+                  {recapRangeInvalid&&<p className="col-span-2 text-xs text-red-700">Tanggal akhir tidak boleh sebelum tanggal awal.</p>}
+                  {recapFilters.tab==='livin'&&<label className="col-span-2 text-xs font-semibold text-slate-600">Produk Livin'
+                    <select value={recapFilters.product} onChange={e=>changeRecapFilter('product',e.target.value)} className="mt-1 w-full rounded-lg border border-slate-300 bg-white p-2 text-xs text-slate-800">
+                      <option value="all">Semua produk</option>{recapProducts.map(p=><option key={p} value={p}>{p}</option>)}
+                    </select>
+                  </label>}
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs text-slate-500">{filteredRecap.length} hasil ditemukan</span>
+                  <select aria-label="Urutan data" value={recapFilters.sort} onChange={e=>changeRecapFilter('sort',e.target.value)} className="rounded-lg border border-slate-300 bg-white p-2 text-xs">
+                    <option value="new">Terbaru</option><option value="old">Terlama</option><option value="name">Nama A–Z</option>
+                  </select>
+                  <button type="button" onClick={resetRecapFilters} className="text-xs font-semibold text-blue-700">Reset</button>
+                </div>
+                <p className="text-[11px] text-slate-500">Filter hanya mengubah tampilan daftar, bukan cakupan ekspor atau hapus batch.</p>
+              </div>
               <div className="space-y-2.5">
-                {records.map((item) => {
+                {!visibleRecap.length&&<div className="rounded-xl border border-dashed border-slate-300 p-5 text-center text-sm text-slate-500">Tidak ada data yang sesuai filter.</div>}
+                {visibleRecap.map((item,index) => {
                   const isDup = isRecordDuplicate(item);
+                  const showDate=recapFilters.sort!=='name'&&(index===0||recapDay(item.createdAt)!==recapDay(visibleRecap[index-1].createdAt));
                   return (
+                    <React.Fragment key={item.id}>
+                    {showDate&&<div className="flex items-center gap-2 pt-2 text-xs font-semibold text-slate-500">
+                      <span>{recapDateLabel(item.createdAt)}</span><span className="h-px flex-1 bg-slate-200"/>
+                    </div>}
                     <div
-                      key={item.id}
                       className={`p-3.5 rounded-xl border flex items-center justify-between gap-2 ${
                         isDup ? 'border-red-300 bg-red-50/40' : 'border-slate-200 bg-white'
                       }`}
@@ -1728,9 +1950,10 @@ export default function App() {
                         </div>
                         <div className="text-xs font-mono text-slate-500 mt-1 truncate">
                           {item.type === 'livin'
-                            ? `${item.accountNumber || 'No Rek kosong'} • ${item.productName || 'Tabungan Now'}`
-                            : `${item.outletId || item.merchantId || 'ID Outlet / MID kosong'} • ${item.idType || 'NPWP'}: ${item.nik || '-'}`}
+                            ? `${maskRecap(item.accountNumber) || 'No Rek kosong'} • ${item.productName || 'Tabungan Now'}`
+                            : `${maskRecap(item.outletId || item.merchantId) || 'ID Outlet / MID kosong'}${item.nik ? ' • '+(item.idType||'Identitas')+': '+maskRecap(item.nik) : ''}`}
                         </div>
+                        <div className="mt-1 text-[11px] text-slate-500">Input: {recapDateLabel(item.createdAt)} · {recapTime(item.createdAt)}</div>
                       </div>
 
                       <div className="flex items-center gap-1 shrink-0">
@@ -1750,8 +1973,10 @@ export default function App() {
                         </button>
                       </div>
                     </div>
+                    </React.Fragment>
                   );
                 })}
+                {visibleRecap.length<filteredRecap.length&&<button type="button" onClick={()=>setRecapLimit(n=>n+20)} className="w-full rounded-xl border border-slate-300 bg-white py-3 text-sm font-semibold text-blue-700">Muat lebih banyak ({visibleRecap.length}/{filteredRecap.length})</button>}
               </div>
             </div>
           )}
@@ -1795,23 +2020,19 @@ export default function App() {
                     { label: 'Inisiatif', value: copyItem.initiative },
                   ]
                 : [
-                    { label: 'Tipe Identitas *', value: copyItem.idType || 'NPWP' },
-                    { label: `Nomor ${copyItem.idType || 'NPWP'} *`, value: copyItem.nik },
-                    { label: 'Nama PT / Perusahaan *', value: copyItem.customerName },
-                    { label: 'No HP PIC *', value: copyItem.phone },
-                    { label: 'Tanggal PT Berdiri', value: formatDisplayDate(copyItem.birthDate) },
-                    { label: 'Tempat PT Berdiri', value: copyItem.birthPlace },
-                    { label: 'Email', value: copyItem.email },
-                    { label: 'Alamat', value: copyItem.address },
+                    { label: 'Tipe Identitas', value: copyItem.idType },
+                    { label: 'Nomor Identitas', value: copyItem.nik },
+                    { label: 'Nama Outlet', value: copyItem.customerName },
+                    { label: 'Level Outlet', value: copyItem.outletType },
                     { label: 'Jenis Usaha', value: copyItem.occupation },
-                    { label: 'ID Outlet', value: copyItem.outletId },
-                    { label: 'Nomor Merchant (MID)', value: copyItem.merchantId },
-                    { label: 'Skala Usaha', value: copyItem.businessScale },
-                    { label: 'Kategori Usaha', value: copyItem.businessCategory },
-                    { label: 'Status Registrasi', value: copyItem.registrationStatus },
+                    { label: 'Tanggal PT Berdiri', value: formatDisplayDate(copyItem.birthDate) },
+                    { label: 'Email Outlet', value: copyItem.email },
+                    { label: 'Status Verifikasi Email', value: copyItem.emailVerificationStatus },
+                    { label: 'Nomor Handphone Outlet', value: copyItem.phone },
+                    { label: 'Alamat Outlet', value: copyItem.address },
+                    { label: 'ID Outlet / Merchant ID', value: copyItem.outletId || copyItem.merchantId },
                     { label: 'Nama Pemilik Rekening', value: copyItem.settlementAccountHolder },
-                    { label: 'No. Rekening Penampungan', value: copyItem.settlementAccountNumber },
-                    ...(copyItem.linkedAccountNumber ? [{ label: 'No. Rekening Bundling (data lama)', value: copyItem.linkedAccountNumber }] : []),
+                    { label: 'Nomor Rekening', value: copyItem.settlementAccountNumber },
                   ]
               ).map((field) => (
                 <div
