@@ -18,11 +18,18 @@ const labels = [
 const critical=new Set(['outletId','outletName','settlementAccount','outletEmail','outletPhone','mid']);
 const clean=s=>String(s||'').normalize('NFC').replace(/\s+/g,' ').trim();
 const strip=s=>clean(s).replace(/^[\s:;=@©®?•|✓✔]+|[\s:;©®?•|✓✔]+$/g,'');
-const identify=s=>labels.find(([,rx])=>rx.test(s));
+// Repair only the OCR label, never its value. Accept common glyph/spacing errors.
+const labelText=s=>s.replace(/^[\s_|'’"\\»]+/,'')
+  .replace(/^(?:[jlt]enis|jenis)\s*usaha/i,'Jenis Usaha')
+  .replace(/^nomor\s*re[kx]ening/i,'Nomor Rekening')
+  .replace(/^nomor\s*(?:handphone|tandphone|hand\s+phone)/i,'Nomor Handphone')
+  .replace(/^emai[l/!|]\s*[/]?\s*outlet/i,'Email Outlet')
+  .replace(/^i[dD]\s*outlet/i,'ID Outlet');
+const identify=s=>labels.find(([,rx])=>rx.test(labelText(s)));
 const stop=s=>identify(s)||/^[<€‹©®@\s]*?(?:profil\s+outlet|info\s+outlet|nama\s+resmi|pastikan\s+data)\b/i.test(s);
 const badge=s=>{const m=strip(s).match(/^(sudah\s+terverifikasi|belum\s+terverifikasi|terverifikasi)$/i);return m?m[1]:'';};
 function candidate(field,value){
-  const s=strip(value);
+  const s=strip(value).replace(/^[\s_|'’"\\]+/,'').replace(/\s+[—–_|'’"©®@?]+$/,'').trim();
   if(!s||stop(s)||s.length>200||/[.…]{2,}$/.test(s))return '';
   if(field==='mid')return /^E\d{12}$/i.test(s.replace(/\s/g,''))?s.replace(/\s/g,'').toUpperCase():'';
   if(field==='outletId')return /^(?=.{5,32}$)(?=.*\d)[A-Z0-9][A-Z0-9_-]*$/i.test(s)?s.toUpperCase():'';
@@ -48,10 +55,17 @@ export function parseMerchantProfile(input){
     const row=rows[i],found=identify(row.text);
     if(!found)continue;
     const [key,rx]=found;
-    let rest=row.text.replace(rx,'');
+    let rest=labelText(row.text).replace(rx,'');
     let j=i,raw=strip(rest);
+    // Email badge shares the label line in the newer profile layout.
+    if(key==='outletEmail'){
+      const status=raw.match(/\b(sudah|belum)\s+terverifikasi\b/i);
+      if(status){add('emailStatus',status[0]);raw=raw.replace(status[0],'').trim();}
+      // No email-like token on label row; nearby badge/icon text is not a value.
+      if(!raw.includes('@')||!candidate('outletEmail',raw))raw='';
+    }
     // Ignore only recognized icon noise next to a label, not partially read text.
-    if(!raw||/^[iI@©®?()]{1,3}$/.test(raw)){
+    if(!raw||/^[\s_iI@©®?()|:'"—–.~\-]+$/.test(raw)){
       j=i+1;raw=rows[j]?.text||'';
       if(!raw||stop(raw)||rows[j]?.clipped){incomplete.add(key);continue;}
     }
@@ -95,7 +109,8 @@ export function mergeMerchantPasses(passes){
     const unique=[...new Map(values.map(v=>[v.toUpperCase(),v])).values()];
     if(unique.length>1||passes.some(p=>p.conflicts?.includes(key))){conflicts.add(key);continue;}
     if(unique.length===1){
-      if(critical.has(key)&&values.length<2){incomplete.add(key);candidates[key]=unique[0];}
+      const ambiguousEmail=key==='outletEmail'&&/(?:[oOiIlL]\d|\d[oOiIlL])/.test(unique[0].split('@')[0]);
+      if((critical.has(key)&&values.length<2)||ambiguousEmail){incomplete.add(key);candidates[key]=unique[0];}
       else fields[key]=unique[0];
     }else if(passes.some(p=>p.incomplete?.includes(key)))incomplete.add(key);
   }
