@@ -23,10 +23,10 @@ const labelText=s=>s.replace(/^[\s_|'’"\\»]+/,'')
   .replace(/^[jflti]enis\s*usaha/i,'Jenis Usaha')
   .replace(/^nomor\s*re[kx]ening/i,'Nomor Rekening')
   .replace(/^nomor\s*(?:handphone|tandphone|hand\s+phone)/i,'Nomor Handphone')
-  .replace(/^emai[lj/!|]\s*[/]?\s*out[l i]et/i,'Email Outlet')
+  .replace(/^emai[lj/!|]\s*[/]?\s*[oq0]ut[li]et/i,'Email Outlet')
   .replace(/^alamat\s*out[l i]et/i,'Alamat Outlet')
   .replace(/^nomor handphone\s+(?:gutiet|outiet)/i,'Nomor Handphone Outlet')
-  .replace(/^(?:id|[d0])\s+outlet\b/i,'ID Outlet');
+  .replace(/^(?:id|[d0])\s+[oq0]ut[li]et\b/i,'ID Outlet');
 const identify=s=>labels.find(([,rx])=>rx.test(labelText(s)));
 const stop=s=>identify(s)||/^[<€‹©®@\s]*?(?:profil\s+outlet|info\s+outlet|nama\s+resmi|pastikan\s+data)\b/i.test(s);
 const badge=s=>{const m=strip(s).match(/^(sudah\s+terverifikasi|belum\s+terverifikasi|terverifikasi)$/i);return m?m[1]:'';};
@@ -35,7 +35,7 @@ function candidate(field,value){
   // Detached copy/edit icon artifacts may follow a complete value.
   // Never modify characters within the actual identifier, email or phone.
   if(['mid','outletId','settlementAccount','outletPhone','outletEmail'].includes(field)){
-    s=s.replace(/\s+(?:[iIl1][oOIlL\]]|[iIl]|[oO][fF]|[gG][zZ]?|[aA][jJ]|[iI]n|[iI]f|[zZ]e|[oO]>)(?:\s*[|©®@])?$/,'').trim();
+    s=s.replace(/\s+(?:[iIl1][oOIlL\]]|[iIl]|[oO][fFjJ]|[gG][zZ]?|[aA][jJ]|[iI]n|[iI]f|[zZ]e|[oO]>|[uU]|[lL]e\})(?:\s*[|©®@])?$/,'').trim();
   }
   if(!s||stop(s)||s.length>200||/[.…]{2,}$/.test(s))return '';
   if(field==='mid')return /^E\d{12}$/i.test(s.replace(/\s/g,''))?s.replace(/\s/g,'').toUpperCase():'';
@@ -87,7 +87,7 @@ export function parseMerchantProfile(input){
       for(let k=j+1;k<Math.min(rows.length,j+4);k++){
         if(stop(rows[k].text)||badge(rows[k].text))break;
         if(rows[k].clipped){incomplete.add(key);value='';break;}
-        if(!/^(?:jl\.?|jalan|rt\b|rw\b|kel\.?|kec\.?|kota\b|kab\.?|prov\.?|[A-Z][\p{L}\d .,-]{3,})/iu.test(rows[k].text))break;
+        if(!/^(?:jl\.?|jalan|rt\b|rw\b|kel\.?|kec\.?|kota\b|kab\.?|prov\.?|[\\;']?\s*[A-Z][\p{L}\d .,-]{3,})/iu.test(rows[k].text))break;
         if(candidate('outletPhone',rows[k].text)||candidate('outletEmail',rows[k].text)||/^\d{5,}$/.test(rows[k].text))break;
         tail.push(rows[k].text);
       }
