@@ -109,6 +109,15 @@ export async function scanMerchantProfile(file,onProgress=()=>{}){
       await run(images[1],'11');
       await run(contrastView(images[1],0,3.5,20),'6');
     }
+    // Recover the top profile card only when its fields remain missing.
+    const headerResult=mergeMerchantPasses(passes).fields;
+    if(!headerResult.outletName||!headerResult.outletType||!headerResult.businessType){
+      const image=images[0], h=Math.round(image.height*.63);
+      const top=canvas(image.width,h);
+      top.getContext('2d').drawImage(image,0,0,image.width,h,0,0,image.width,h);
+      await run(top,'6');
+      await run(contrastView(top,0,2.5,20),'6');
+    }
     // Recovery is anchored to the actual printed label, not a fixed screen position.
     if(!mergeMerchantPasses(passes).fields.outletId){
       for(const {image,box} of anchors.slice(0,3)){
