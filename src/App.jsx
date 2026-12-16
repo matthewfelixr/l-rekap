@@ -245,6 +245,34 @@ export default function App() {
     setShowAddInitiative(false);
   }
 
+  // Keep uncertain OCR candidates local and editable; never auto-commit a guess.
+  function merchantCandidateOptions(key) {
+    const review = merchantScan?.reviewOptions?.[key];
+    const raw = merchantScan?.candidates?.[key];
+    const values = Array.isArray(review) && review.length ? review :
+      typeof raw === 'string' ? (merchantScan?.conflicts?.includes(key) ? raw.split(' / ') : [raw]) : [];
+    return [...new Set(values.map(v=>String(v||'').trim()).filter(Boolean))];
+  }
+
+  function renderMerchantCandidates(keys, value, onSelect) {
+    const options = keys.flatMap(key=>merchantCandidateOptions(key).map(text=>({key,text})));
+    if (!options.length) return null;
+    return (
+      <div className="mt-1.5 space-y-1 text-xs text-amber-900">
+        <p>Pilih hasil OCR yang sesuai foto, lalu koreksi manual jika perlu.</p>
+        {options.map(({key,text},i)=>(
+          <button type="button" key={key+'-'+i} disabled={isScanning}
+            aria-pressed={value===text}
+            onClick={()=>onSelect(text,key)}
+            className={'block w-full text-left border rounded-md px-2.5 py-2 break-words '+(value===text?'border-amber-600 bg-amber-100 font-semibold':'border-amber-300 bg-white hover:bg-amber-50')}>
+            {keys.length>1 && <span className="block text-[10px] text-slate-500">{key==='mid'?'MID':'ID Outlet'}</span>}
+            {text}
+          </button>
+        ))}
+      </div>
+    );
+  }
+
   function resetForm(targetType = 'livin') {
     merchantScanToken.current++;
     merchantBusy.current=false;
@@ -1417,8 +1445,8 @@ export default function App() {
                   <p className="text-slate-600">Field yang terbaca diisi otomatis jika masih kosong. Cocokkan semua nilai dengan foto asli.</p>
                 </>
               )}
-              {Object.entries(merchantScan.candidates||{}).filter(([key])=>!merchantScan.reviewOptions?.[key]?.length).map(([key,value])=><p key={key} className="break-all">Periksa kandidat {key}: {value}</p>)}
-              {!!merchantScan.conflicts.length && <p className="text-amber-800">Ada hasil pembacaan berbeda; field yang konflik tidak diisi otomatis.</p>}
+              {['outletName','outletType','businessType','settlementAccount','outletEmail','emailStatus','outletPhone','outletAddress','outletId','mid'].some(key=>merchantCandidateOptions(key).length>0) && <p className="text-amber-800">Beberapa hasil perlu diperiksa. Pilihan OCR tersedia di bawah kolom terkait dan tetap bisa diedit.</p>}
+              {!!merchantScan.conflicts.length && <p className="text-amber-800">Field yang konflik tidak diisi otomatis.</p>}
             </div>
           )}
 
@@ -1481,27 +1509,20 @@ export default function App() {
           {/* Merchant-only flat profile form */}
           <div className="space-y-3 mb-5">
             {[
-              ['Nama Outlet',customerName,setCustomerName,'text'],
-              ['Level Outlet',merchantProfile.type||'',v=>setMerchantField('type',v),'text'],
-              ['Jenis Usaha',occupation,setOccupation,'text'],
-              ['Nomor Rekening',settlementAccountNumber,v=>setSettlementAccountNumber(v.replace(/\D/g,'').slice(0,13)),'tel'],
-              ['Email Outlet',email,setEmail,'email'],
-              ['Status Verifikasi Email',merchantProfile.emailStatus||'',v=>setMerchantField('emailStatus',v),'text'],
-              ['Nomor Handphone Outlet',phone,setPhone,'tel'],
-              ['Alamat Outlet',address,setAddress,'textarea']
-            ].map(([label,value,setter,type])=>(
+              ['outletName','Nama Outlet',customerName,setCustomerName,'text'],
+              ['outletType','Level Outlet',merchantProfile.type||'',v=>setMerchantField('type',v),'text'],
+              ['businessType','Jenis Usaha',occupation,setOccupation,'text'],
+              ['settlementAccount','Nomor Rekening',settlementAccountNumber,v=>setSettlementAccountNumber(v.replace(/\D/g,'').slice(0,13)),'tel'],
+              ['outletEmail','Email Outlet',email,setEmail,'email'],
+              ['emailStatus','Status Verifikasi Email',merchantProfile.emailStatus||'',v=>setMerchantField('emailStatus',v),'text'],
+              ['outletPhone','Nomor Handphone Outlet',phone,setPhone,'tel'],
+              ['outletAddress','Alamat Outlet',address,setAddress,'textarea']
+            ].map(([field,label,value,setter,type])=>(
               <div key={label}>
                 <label className="block text-xs font-bold text-slate-800 mb-1">{label}</label>
                 {type==='textarea'?<textarea rows={3} value={value} onChange={e=>setter(e.target.value)} placeholder={label} className="w-full px-3 py-2.5 rounded-xl border border-slate-300 text-sm" />:
                 <input type={type} value={value} onChange={e=>setter(e.target.value)} placeholder={label} className="w-full px-3 py-2.5 rounded-xl border border-slate-300 text-sm" />}
-                {(()=>{
-                  const key={'Nomor Rekening':'settlementAccount','Email Outlet':'outletEmail','Nomor Handphone Outlet':'outletPhone','Alamat Outlet':'outletAddress'}[label];
-                  const options=merchantScan?.reviewOptions?.[key]||[];
-                  return !value&&options.length>0&&<div className="mt-1 space-y-1 text-xs text-amber-900">
-                    <p>Cocokkan dengan foto, lalu pilih:</p>
-                    {options.map((option,i)=><button type="button" key={i} onClick={()=>setter(option)} className="block w-full text-left border border-amber-300 rounded-md p-2 break-all">{option}</button>)}
-                  </div>;
-                })()}
+                {renderMerchantCandidates([field],value,setter)}
               </div>
             ))}
             <div>
@@ -1511,6 +1532,10 @@ export default function App() {
                 if(!ocrValue&&merchantProfile.mid){setMerchantField('mid',v);}
                 else setOcrValue(v);
               }} placeholder="ID Outlet atau MID" className="w-full px-3 py-2.5 rounded-xl border border-amber-300 bg-amber-50/30 font-mono text-sm font-bold" />
+              {renderMerchantCandidates(ocrValue?['outletId']:merchantProfile.mid?['mid']:['outletId','mid'],ocrValue||merchantProfile.mid||'',(value,key)=>{
+                if(key==='mid')setMerchantField('mid',value.toUpperCase());
+                else setOcrValue(value.toUpperCase());
+              })}
             </div>
           </div>
 
