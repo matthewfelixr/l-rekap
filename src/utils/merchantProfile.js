@@ -21,6 +21,7 @@ const strip=s=>clean(s).replace(/^[\s:;=@©®?•|✓✔]+|[\s:;©®?•|✓✔]
 // Repair only the OCR label, never its value. Accept common glyph/spacing errors.
 const labelText=s=>s.replace(/^[\s_|'’"\\»]+/,'')
   .replace(/^[jflti]enis\s*usaha/i,'Jenis Usaha')
+  .replace(/^leve[l1i]\s*[oq0]ut[li1]et/i,'Level Outlet')
   .replace(/^nomor\s*re[kx]ening/i,'Nomor Rekening')
   .replace(/^nomor\s*(?:handphone|tandphone|hand\s+phone)/i,'Nomor Handphone')
   .replace(/^emai[lj/!|]\s*[/]?\s*[oq0]ut[li]et/i,'Email Outlet')
@@ -123,11 +124,17 @@ export function parseMerchantProfile(input){
   if(!hits.outletName){
     const top=rows.findIndex(r=>/^[^a-z]*profil\s+outlet\b/i.test(r.text));
     const bottom=rows.findIndex((r,i)=>i>top&&/^[^a-z]*info\s+outlet\b/i.test(r.text));
-    if(top>=0&&bottom>top&&bottom-top<=6){
-      const names=rows.slice(top+1,bottom).filter(r=>!r.clipped)
-        .map(r=>r.text.replace(/^logo\s+/i,'').trim())
+    if(top>=0&&bottom>top&&bottom-top<=9){
+      const header=rows.slice(top+1,bottom);
+      // The profile card has the display name first, then a category subtitle.
+      // Ignore tiny OCR artifacts from the logo, but never promote a subtitle
+      // when the header has a visibly clipped name.
+      const names=header.filter(r=>!r.clipped)
+        .map(r=>r.text.replace(/^logo\s+/i,'').replace(/^[iIl]\s*[.,]\s*/,'').trim())
         .filter(t=>!/^logo$/i.test(t)&&!badge(t)&&!stop(t)&&/^[\p{L}][\p{L}\p{N} .&'()-]{2,80}$/u.test(t)&&!/^standar$/i.test(t));
-      if(names.length===1)add('outletName',names[0]);
+      if(header.some(r=>r.clipped))incomplete.add('outletName');
+      else if(names.length===1)add('outletName',names[0]);
+      else if(names.length===2&&/\s/.test(names[0])&&names[0].length>=5)add('outletName',names[0]);
       else if(names.length>1)incomplete.add('outletName');
     }
   }
