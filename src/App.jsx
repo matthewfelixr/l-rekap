@@ -1417,7 +1417,7 @@ export default function App() {
                   <p className="text-slate-600">Field yang terbaca diisi otomatis jika masih kosong. Cocokkan semua nilai dengan foto asli.</p>
                 </>
               )}
-              {Object.entries(merchantScan.candidates||{}).map(([key,value])=><p key={key} className="break-all">Periksa kandidat {key}: {value}</p>)}
+              {Object.entries(merchantScan.candidates||{}).filter(([key])=>!merchantScan.reviewOptions?.[key]?.length).map(([key,value])=><p key={key} className="break-all">Periksa kandidat {key}: {value}</p>)}
               {!!merchantScan.conflicts.length && <p className="text-amber-800">Ada hasil pembacaan berbeda; field yang konflik tidak diisi otomatis.</p>}
             </div>
           )}
@@ -1494,6 +1494,14 @@ export default function App() {
                 <label className="block text-xs font-bold text-slate-800 mb-1">{label}</label>
                 {type==='textarea'?<textarea rows={3} value={value} onChange={e=>setter(e.target.value)} placeholder={label} className="w-full px-3 py-2.5 rounded-xl border border-slate-300 text-sm" />:
                 <input type={type} value={value} onChange={e=>setter(e.target.value)} placeholder={label} className="w-full px-3 py-2.5 rounded-xl border border-slate-300 text-sm" />}
+                {(()=>{
+                  const key={'Nomor Rekening':'settlementAccount','Email Outlet':'outletEmail','Nomor Handphone Outlet':'outletPhone','Alamat Outlet':'outletAddress'}[label];
+                  const options=merchantScan?.reviewOptions?.[key]||[];
+                  return !value&&options.length>0&&<div className="mt-1 space-y-1 text-xs text-amber-900">
+                    <p>Cocokkan dengan foto, lalu pilih:</p>
+                    {options.map((option,i)=><button type="button" key={i} onClick={()=>setter(option)} className="block w-full text-left border border-amber-300 rounded-md p-2 break-all">{option}</button>)}
+                  </div>;
+                })()}
               </div>
             ))}
             <div>
