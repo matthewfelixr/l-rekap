@@ -21,7 +21,6 @@ import {
   BarChart2,
   ShieldCheck,
   Loader2,
-  Link2,
   Copy,
   Check,
   Plus,
@@ -39,6 +38,7 @@ import {
 } from './db/storage';
 import { extractTextFromImage, isValidIndonesianNIKStructure, cropKtpCardImage } from './utils/ocr';
 import { exportLivinBulkExcel, exportMerchantData } from './utils/exporter';
+import { scanMerchantProfile } from './utils/merchantOCR';
 
 const DEFAULT_PRODUCTS = [
   'Tabungan Simpanan Pelajar',
@@ -159,7 +159,13 @@ export default function App() {
   const [address, setAddress] = useState('');
   const [occupation, setOccupation] = useState('');
 
-  const [linkedAccount, setLinkedAccount] = useState('');
+  const [linkedAccount, setLinkedAccount] = useState(''); // Legacy bundling records only; never populate from settlement OCR.
+  const [settlementAccountNumber, setSettlementAccountNumber] = useState('');
+  const [merchantProfile, setMerchantProfile] = useState({});
+  const setMerchantField = (key, value) => setMerchantProfile(prev => ({...prev,[key]:value}));
+  const [merchantScan, setMerchantScan] = useState(null);
+  const merchantScanToken = useRef(0);
+  const merchantBusy = useRef(false);
   const [isScanning, setIsScanning] = useState(false);
   const [isScanningKtp, setIsScanningKtp] = useState(false);
   const [ktpProgress, setKtpProgress] = useState({percent:0,stage:'Mempersiapkan foto'});
@@ -239,7 +245,38 @@ export default function App() {
     setShowAddInitiative(false);
   }
 
+  // Keep uncertain OCR candidates local and editable; never auto-commit a guess.
+  function merchantCandidateOptions(key) {
+    const review = merchantScan?.reviewOptions?.[key];
+    const raw = merchantScan?.candidates?.[key];
+    const values = Array.isArray(review) && review.length ? review :
+      typeof raw === 'string' ? (merchantScan?.conflicts?.includes(key) ? raw.split(' / ') : [raw]) : [];
+    return [...new Set(values.map(v=>String(v||'').trim()).filter(Boolean))];
+  }
+
+  function renderMerchantCandidates(keys, value, onSelect) {
+    const options = keys.flatMap(key=>merchantCandidateOptions(key).map(text=>({key,text})));
+    if (!options.length) return null;
+    return (
+      <div className="mt-1.5 space-y-1 text-xs text-amber-900">
+        <p>Pilih hasil OCR yang sesuai foto, lalu koreksi manual jika perlu.</p>
+        {options.map(({key,text},i)=>(
+          <button type="button" key={key+'-'+i} disabled={isScanning}
+            aria-pressed={value===text}
+            onClick={()=>onSelect(text,key)}
+            className={'block w-full text-left border rounded-md px-2.5 py-2 break-words '+(value===text?'border-amber-600 bg-amber-100 font-semibold':'border-amber-300 bg-white hover:bg-amber-50')}>
+            {keys.length>1 && <span className="block text-[10px] text-slate-500">{key==='mid'?'MID':'ID Outlet'}</span>}
+            {text}
+          </button>
+        ))}
+      </div>
+    );
+  }
+
   function resetForm(targetType = 'livin') {
+    merchantScanToken.current++;
+    merchantBusy.current=false;
+    setMerchantScan(null);
     ktpScanToken.current += 1;
     ktpScanBusy.current = false;
     setEditingId(null);
@@ -264,6 +301,8 @@ export default function App() {
     setAddress('');
     setOccupation('');
     setLinkedAccount('');
+    setSettlementAccountNumber('');
+    setMerchantProfile({});
     setIsScanning(false);
     setIsScanningKtp(false);
     setKtpScanStatus(null);
@@ -272,15 +311,16 @@ export default function App() {
     setShowAddInitiative(false);
   }
 
-  function openNewForm(type, prefillLinkedAccount = '') {
+  function openNewForm(type) {
     resetForm(type);
-    if (prefillLinkedAccount) {
-      setLinkedAccount(prefillLinkedAccount);
-    }
     setView(type === 'livin' ? 'form-livin' : 'form-merchant');
   }
 
   function openEditDraft(item) {
+    merchantScanToken.current++;
+    merchantBusy.current=false;
+    setMerchantScan(null);
+    setIsScanning(false);
     ktpScanToken.current += 1;
     ktpScanBusy.current = false;
     setIsScanningKtp(false);
@@ -307,11 +347,16 @@ export default function App() {
     setKtpScanStatus(null);
 
     const hasAnyOptional = Boolean(
-      item.gender || item.birthDate || item.birthPlace || item.email || item.address || item.occupation
+      item.gender || item.birthDate || item.birthPlace || item.email || item.address || item.occupation || item.businessScale || item.businessCategory || item.registrationStatus || item.settlementAccountHolder
     );
     setShowOptionalFields(hasAnyOptional);
 
     setLinkedAccount(item.linkedAccountNumber || '');
+    setSettlementAccountNumber(item.type === 'merchant' ? (item.settlementAccountNumber || '') : '');
+    setMerchantProfile(item.type === 'merchant' ? {
+      mid:item.merchantId||'',scale:item.businessScale||'',category:item.businessCategory||'',
+      status:item.registrationStatus||'',accountHolder:item.settlementAccountHolder||'',type:item.outletType||'',emailStatus:item.emailVerificationStatus||''
+    } : {});
     setView(item.type === 'livin' ? 'form-livin' : 'form-merchant');
   }
 
@@ -389,6 +434,48 @@ export default function App() {
       return;
     }
 
+    if (slot === 1 && mode === 'outlet') {
+      if(merchantBusy.current)return;
+      const token=++merchantScanToken.current;
+      merchantBusy.current=true;
+      setMerchantScan(null);
+      setIsScanning(true);
+      setScanProgress(0);
+      try {
+        const compressed=await compressImage(file);
+        if(token!==merchantScanToken.current)return;
+        setPhoto1(compressed);
+        const result=await scanMerchantProfile(file,p=>{
+          if(token===merchantScanToken.current)setScanProgress(p);
+        });
+        if(token!==merchantScanToken.current)return;
+        setMerchantScan(result);
+        const fields=result.fields;
+        if(fields.outletId)setOcrValue(prev=>prev||fields.outletId);
+        setMerchantProfile(prev=>{
+          const next={...prev};
+          for(const key of ['mid','scale','category','status','accountHolder','emailStatus']){
+            if(fields[key]&&!prev[key])next[key]=fields[key];
+          }
+          return next;
+        });
+        if(['scale','category','status','accountHolder'].some(key=>fields[key]))setShowOptionalFields(true);
+        if(fields.outletName)setCustomerName(prev=>prev||fields.outletName);
+        if(fields.outletType)setMerchantField('type',fields.outletType);
+        if(fields.outletPhone)setPhone(prev=>prev||fields.outletPhone);
+        if(fields.outletEmail)setEmail(prev=>prev||fields.outletEmail);
+        if(fields.outletAddress)setAddress(prev=>prev||fields.outletAddress);
+        if(/^\d{13}$/.test(fields.settlementAccount||''))setSettlementAccountNumber(prev=>prev||fields.settlementAccount);
+        if(fields.businessType){setOccupation(prev=>prev||fields.businessType);setShowOptionalFields(true);}
+      } catch {
+        if(token===merchantScanToken.current)setMerchantScan({fields:{},conflicts:[],failed:true});
+      } finally {
+        if(token===merchantScanToken.current){merchantBusy.current=false;setIsScanning(false);}
+        e.target.value='';
+      }
+      return;
+    }
+
     const compressed = await compressImage(file);
     if (slot === 1) {
       setPhoto1(compressed);
@@ -400,8 +487,6 @@ export default function App() {
         if (result.detectedProduct && productList.includes(result.detectedProduct)) {
           setProductName(result.detectedProduct);
         }
-      } else if (mode === 'outlet' && result) {
-        setOcrValue(result);
       }
       setIsScanning(false);
     } else {
@@ -423,7 +508,7 @@ export default function App() {
   const isNikInvalidDate =
     idType === 'KTP' && nik.length === 16 && !isValidIndonesianNIKStructure(nik);
 
-  async function handleSave(type, status, continueToMerchant = false) {
+  async function handleSave(type, status) {
     if (ktpScanBusy.current || isScanning) {
       alert('OCR masih berjalan. Selesaikan pembacaan sebelum menyimpan.');
       return;
@@ -470,20 +555,12 @@ export default function App() {
     }
 
     if (type === 'merchant' && status === 'ready') {
-      if (!nik.trim()) {
-        alert(`Nomor ${idType} wajib diisi sebelum konfirmasi.`);
+      if (settlementAccountNumber && !/^\d{13}$/.test(settlementAccountNumber)) {
+        alert('Nomor rekening penampungan harus 13 digit. Periksa foto atau kosongkan jika belum tersedia.');
         return;
       }
-      if (!customerName.trim()) {
-        alert('Nama PT / Perusahaan wajib diisi sebelum konfirmasi.');
-        return;
-      }
-      if (!phone.trim()) {
-        alert('No HP PIC wajib diisi sebelum konfirmasi.');
-        return;
-      }
-      if (!ocrValue.trim()) {
-        alert('ID Outlet wajib diisi sebelum konfirmasi.');
+      if (!ocrValue.trim() && !String(merchantProfile.mid||'').trim()) {
+        alert('ID Outlet atau Nomor Merchant (MID) wajib diisi sebelum konfirmasi.');
         return;
       }
     }
@@ -505,7 +582,15 @@ export default function App() {
       subInitiative: type === 'livin' ? subInitiative.trim() : '',
       accountNumber: type === 'livin' ? ocrValue.trim() : '',
       outletId: type === 'merchant' ? ocrValue.trim().toUpperCase() : '',
-      linkedAccountNumber: type === 'merchant' ? linkedAccount : '',
+      linkedAccountNumber: type === 'merchant' ? linkedAccount : '', // preserve legacy data on edit
+      settlementAccountNumber: type === 'merchant' ? settlementAccountNumber.trim() : '',
+      merchantId: type === 'merchant' ? (merchantProfile.mid||'').trim().toUpperCase() : '',
+      outletType: type === 'merchant' ? (merchantProfile.type||'').trim() : '',
+      emailVerificationStatus: type === 'merchant' ? (merchantProfile.emailStatus||'').trim() : '',
+      businessScale: type === 'merchant' ? (merchantProfile.scale||'').trim() : '',
+      businessCategory: type === 'merchant' ? (merchantProfile.category||'').trim() : '',
+      registrationStatus: type === 'merchant' ? (merchantProfile.status||'').trim() : '',
+      settlementAccountHolder: type === 'merchant' ? (merchantProfile.accountHolder||'').trim() : '',
       gender: type === 'livin' ? gender : '',
       birthDate,
       birthPlace: birthPlace.trim().toUpperCase(),
@@ -517,12 +602,8 @@ export default function App() {
     await saveAcquisition(record);
     await refreshData();
 
-    if (continueToMerchant && type === 'livin') {
-      openNewForm('merchant', ocrValue.trim());
-    } else {
-      resetForm();
-      setView('rekap');
-    }
+    resetForm();
+    setView('rekap');
   }
 
   async function handleDelete(id) {
@@ -591,7 +672,8 @@ export default function App() {
     if (r.type === 'livin') {
       if (r.accountNumber) accCounts[r.accountNumber] = (accCounts[r.accountNumber] || 0) + 1;
     } else if (r.type === 'merchant') {
-      if (r.outletId) outletCounts[r.outletId] = (outletCounts[r.outletId] || 0) + 1;
+      if (r.outletId) outletCounts['outlet:'+r.outletId] = (outletCounts['outlet:'+r.outletId] || 0) + 1;
+      if (r.merchantId) outletCounts['mid:'+r.merchantId] = (outletCounts['mid:'+r.merchantId] || 0) + 1;
     }
   });
 
@@ -599,7 +681,7 @@ export default function App() {
     if (item.type === 'livin') {
       return Boolean(item.accountNumber && accCounts[item.accountNumber] > 1);
     }
-    return Boolean(item.outletId && outletCounts[item.outletId] > 1);
+    return Boolean((item.outletId && outletCounts['outlet:'+item.outletId] > 1) || (item.merchantId && outletCounts['mid:'+item.merchantId] > 1));
   }
 
   const totalDuplicates = records.filter(isRecordDuplicate).length;
@@ -1258,22 +1340,14 @@ export default function App() {
 
           <div className="space-y-2.5">
             <button
-              onClick={() => handleSave('livin', 'ready', false)}
+              onClick={() => handleSave('livin', 'ready')}
               disabled={isScanningKtp || isScanning}
               className="w-full py-3.5 rounded-xl bg-blue-700 hover:bg-blue-800 text-white font-semibold text-base shadow-sm transition"
             >
               Konfirmasi (Siap Input)
             </button>
             <button
-              onClick={() => handleSave('livin', 'ready', true)}
-              disabled={isScanningKtp || isScanning}
-              className="w-full py-3 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300 font-semibold text-sm flex items-center justify-center gap-2 transition"
-            >
-              <Link2 className="w-4 h-4" />
-              Konfirmasi & Lanjut Livin' Merchant
-            </button>
-            <button
-              onClick={() => handleSave('livin', 'draft', false)}
+              onClick={() => handleSave('livin', 'draft')}
               disabled={isScanningKtp || isScanning}
               className="w-full py-2.5 text-blue-700 font-semibold text-sm hover:bg-blue-50 rounded-xl transition"
             >
@@ -1287,29 +1361,19 @@ export default function App() {
       {view === 'form-merchant' && (
         <div className="p-5 flex-1 pb-24 overflow-y-auto">
           <div className="flex items-center gap-3 mb-4">
-            <button onClick={() => setView('home')} className="p-1.5 -ml-1.5 rounded-lg hover:bg-slate-100">
+            <button onClick={() => {merchantScanToken.current++;merchantBusy.current=false;setIsScanning(false);setMerchantScan(null);setView('home');}} className="p-1.5 -ml-1.5 rounded-lg hover:bg-slate-100">
               <ArrowLeft className="w-6 h-6 text-slate-800" />
             </button>
             <h1 className="text-xl font-bold text-slate-900">Akuisisi Livin' Merchant</h1>
           </div>
 
-          {linkedAccount && (
-            <div className="mb-4 px-3.5 py-2.5 rounded-xl bg-blue-50 border border-blue-200 flex items-center justify-between text-xs">
-              <span className="text-blue-800 font-medium flex items-center gap-1.5">
-                <Link2 className="w-4 h-4" /> Bundling Rek: <b>{linkedAccount}</b>
-              </span>
-              <button onClick={() => setLinkedAccount('')} className="text-blue-600 underline">
-                Lepas
-              </button>
-            </div>
-          )}
 
           {/* FOTO 1: ID OUTLET */}
           <div className="mb-4">
             <label className="flex items-center justify-between text-xs font-bold text-slate-800 mb-1.5">
               <span className="flex items-center gap-1.5">
                 <Store className="w-4 h-4 text-amber-600" />
-                <span>1. Foto Plang / ID Outlet (Auto-OCR)</span>
+                <span>1. Foto Profil Outlet / ID Outlet (Auto-OCR)</span>
               </span>
               {isScanning && (
                 <span className="text-blue-600 flex items-center gap-1 font-medium">
@@ -1337,7 +1401,8 @@ export default function App() {
                 <img src={photo1} alt="ID Outlet" className="w-full h-36 object-cover" />
                 <button
                   type="button"
-                  onClick={() => setPhoto1(null)}
+                  disabled={isScanning}
+                  onClick={() => {setPhoto1(null);setMerchantScan(null);}}
                   className="absolute bottom-2 right-2 p-2 bg-white/95 rounded-lg shadow border border-slate-200 text-slate-700 hover:text-red-600"
                 >
                   <Trash2 className="w-4 h-4" />
@@ -1365,11 +1430,31 @@ export default function App() {
             )}
           </div>
 
+          {merchantScan && (
+            <div className="mb-4 rounded-xl border border-amber-200 bg-amber-50 p-3 space-y-2 text-xs">
+              <div className="font-bold text-slate-800">Hasil OCR Profil Outlet — cocokkan dengan foto</div>
+              {merchantScan.failed ? <p>OCR gagal. Coba foto ulang atau isi manual.</p> : !Object.keys(merchantScan.fields).length ? <p>Belum ada field yang terbaca konsisten. Isi manual atau foto ulang.</p> : (
+                <>
+                  {Object.entries({outletName:'Nama Outlet',outletType:'Level Outlet',outletEmail:'Email Outlet',emailStatus:'Status Verifikasi Email',outletPhone:'Nomor Handphone Outlet',outletAddress:'Alamat Outlet',businessType:'Jenis Usaha',scale:'Skala Usaha',category:'Kategori Usaha',status:'Status Registrasi',outletId:'ID Outlet',mid:'Nomor Merchant (MID)',settlementAccount:'Rekening Penampungan',accountHolder:'Nama Pemilik Rekening'}).filter(([key])=>merchantScan.fields[key]).map(([key,label])=>(
+                    <div key={key} className="flex justify-between gap-2"><span className="text-slate-600">{label}</span><b className="text-right break-all">{merchantScan.fields[key]}</b></div>
+                  ))}
+
+                  {merchantScan.fields.settlementAccount && settlementAccountNumber !== merchantScan.fields.settlementAccount && <button type="button" disabled={isScanning} className="w-full border border-amber-300 bg-white rounded-lg p-2 font-semibold" onClick={()=>{
+                    if(window.confirm('Ganti nomor rekening penampungan dengan hasil OCR? Cocokkan seluruh digit dengan foto.'))setSettlementAccountNumber(merchantScan.fields.settlementAccount);
+                  }}>Gunakan rekening penampungan hasil OCR</button>}
+                  <p className="text-slate-600">Field yang terbaca diisi otomatis jika masih kosong. Cocokkan semua nilai dengan foto asli.</p>
+                </>
+              )}
+              {['outletName','outletType','businessType','settlementAccount','outletEmail','emailStatus','outletPhone','outletAddress','outletId','mid'].some(key=>merchantCandidateOptions(key).length>0) && <p className="text-amber-800">Beberapa hasil perlu diperiksa. Pilihan OCR tersedia di bawah kolom terkait dan tetap bisa diedit.</p>}
+              {!!merchantScan.conflicts.length && <p className="text-amber-800">Field yang konflik tidak diisi otomatis.</p>}
+            </div>
+          )}
+
           {/* FOTO 2: QRIS */}
           <div className="mb-5">
             <label className="flex items-center gap-1.5 text-xs font-bold text-slate-800 mb-1.5">
               <QrCode className="w-4 h-4 text-slate-600" />
-              <span>2. Foto Barcode / Standee QRIS</span>
+              <span>2. Foto QRIS / Standee</span>
             </label>
             <input
               ref={cameraInput2Ref}
@@ -1421,201 +1506,50 @@ export default function App() {
 
           <hr className="border-slate-200 mb-5" />
 
-          {/* KOLOM WAJIB MERCHANT */}
-          <div className="space-y-4 mb-5">
-            {/* ID Outlet* */}
+          {/* Merchant-only flat profile form */}
+          <div className="space-y-3 mb-5">
+            {[
+              ['outletName','Nama Outlet',customerName,setCustomerName,'text'],
+              ['outletType','Level Outlet',merchantProfile.type||'',v=>setMerchantField('type',v),'text'],
+              ['businessType','Jenis Usaha',occupation,setOccupation,'text'],
+              ['settlementAccount','Nomor Rekening',settlementAccountNumber,v=>setSettlementAccountNumber(v.replace(/\D/g,'').slice(0,13)),'tel'],
+              ['outletEmail','Email Outlet',email,setEmail,'email'],
+              ['emailStatus','Status Verifikasi Email',merchantProfile.emailStatus||'',v=>setMerchantField('emailStatus',v),'text'],
+              ['outletPhone','Nomor Handphone Outlet',phone,setPhone,'tel'],
+              ['outletAddress','Alamat Outlet',address,setAddress,'textarea']
+            ].map(([field,label,value,setter,type])=>(
+              <div key={label}>
+                <label className="block text-xs font-bold text-slate-800 mb-1">{label}</label>
+                {type==='textarea'?<textarea rows={3} value={value} onChange={e=>setter(e.target.value)} placeholder={label} className="w-full px-3 py-2.5 rounded-xl border border-slate-300 text-sm" />:
+                <input type={type} value={value} onChange={e=>setter(e.target.value)} placeholder={label} className="w-full px-3 py-2.5 rounded-xl border border-slate-300 text-sm" />}
+                {renderMerchantCandidates([field],value,setter)}
+              </div>
+            ))}
             <div>
-              <label className="block text-xs font-bold text-slate-800 mb-1">
-                ID Outlet *
-              </label>
-              <div className="relative">
-                <input
-                  type="text"
-                  value={ocrValue}
-                  onChange={(e) => setOcrValue(e.target.value)}
-                  placeholder="Contoh: OUT-SIM-204"
-                  className="w-full px-3.5 py-2.5 pr-9 rounded-xl border border-amber-300 bg-amber-50/30 font-mono text-sm font-bold uppercase text-slate-900 focus:outline-none focus:border-amber-600"
-                />
-                <Pencil className="w-4 h-4 text-slate-400 absolute right-3 top-3 pointer-events-none" />
-              </div>
+              <label className="block text-xs font-bold text-slate-800 mb-1">ID Outlet / Merchant ID *</label>
+              <input type="text" value={ocrValue||merchantProfile.mid||''} onChange={e=>{
+                const v=e.target.value.toUpperCase();
+                if(!ocrValue&&merchantProfile.mid){setMerchantField('mid',v);}
+                else setOcrValue(v);
+              }} placeholder="ID Outlet atau MID" className="w-full px-3 py-2.5 rounded-xl border border-amber-300 bg-amber-50/30 font-mono text-sm font-bold" />
+              {renderMerchantCandidates(ocrValue?['outletId']:merchantProfile.mid?['mid']:['outletId','mid'],ocrValue||merchantProfile.mid||'',(value,key)=>{
+                if(key==='mid')setMerchantField('mid',value.toUpperCase());
+                else setOcrValue(value.toUpperCase());
+              })}
             </div>
-
-            {/* Tipe Identitas* & Nomor NPWP / NIB* */}
-            <div className="grid grid-cols-3 gap-2.5">
-              <div>
-                <label className="block text-xs font-bold text-slate-800 mb-1">
-                  Tipe ID *
-                </label>
-                <select
-                  value={idType}
-                  onChange={(e) => setIdType(e.target.value)}
-                  className="w-full px-2.5 py-2.5 rounded-xl border border-slate-300 bg-white text-sm font-bold text-slate-900 focus:outline-none focus:border-blue-600"
-                >
-                  {MERCHANT_ID_TYPES.map((t) => (
-                    <option key={t} value={t}>
-                      {t}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div className="col-span-2">
-                <label className="block text-xs font-bold text-slate-800 mb-1">
-                  {idType === 'NPWP'
-                    ? 'Nomor NPWP *'
-                    : idType === 'NIB'
-                    ? 'Nomor NIB *'
-                    : 'Nomor Identitas (NIK) *'}
-                </label>
-                <input
-                  type="text"
-                  inputMode="numeric"
-                  value={nik}
-                  onChange={(e) => setNik(e.target.value.replace(/[^0-9.-]/g, ''))}
-                  placeholder={
-                    idType === 'NPWP'
-                      ? '15 atau 16 digit NPWP'
-                      : idType === 'NIB'
-                      ? '13 digit NIB usaha'
-                      : '16 digit NIK pemilik'
-                  }
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 font-mono text-sm font-semibold text-slate-900 focus:outline-none focus:border-blue-600"
-                />
-              </div>
-            </div>
-
-            {/* Nama PT / Perusahaan* */}
-            <div>
-              <label className="block text-xs font-bold text-slate-800 mb-1">
-                Nama PT / Perusahaan *
-              </label>
-              <input
-                type="text"
-                value={customerName}
-                onChange={(e) => setCustomerName(e.target.value)}
-                placeholder="Nama Badan Usaha / Toko"
-                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm font-semibold uppercase text-slate-900 focus:outline-none focus:border-blue-600"
-              />
-            </div>
-
-            {/* No HP PIC* */}
-            <div>
-              <label className="block text-xs font-bold text-slate-800 mb-1">
-                No HP PIC *
-              </label>
-              <input
-                type="tel"
-                inputMode="tel"
-                value={phone}
-                onChange={(e) => setPhone(e.target.value.replace(/[^0-9+]/g, ''))}
-                placeholder="Contoh: 081234567890"
-                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 font-mono text-sm font-semibold text-slate-900 focus:outline-none focus:border-blue-600"
-              />
-            </div>
-          </div>
-
-          {/* ACCORDION: DATA TAMBAHAN MERCHANT (OPSIONAL) */}
-          <div className="mb-6 rounded-2xl border border-slate-200 bg-slate-50/70 overflow-hidden">
-            <button
-              type="button"
-              onClick={() => setShowOptionalFields(!showOptionalFields)}
-              className="w-full px-4 py-3 flex items-center justify-between text-left hover:bg-slate-100/70 transition"
-            >
-              <div>
-                <div className="text-xs font-bold text-slate-800">
-                  Data Tambahan Merchant (Opsional)
-                </div>
-                <div className="text-[11px] text-slate-500">
-                  Tanggal & Tempat PT Berdiri, Email, Alamat, Jenis Usaha
-                </div>
-              </div>
-              {showOptionalFields ? (
-                <ChevronUp className="w-4 h-4 text-slate-500 shrink-0" />
-              ) : (
-                <ChevronDown className="w-4 h-4 text-slate-500 shrink-0" />
-              )}
-            </button>
-
-            {showOptionalFields && (
-              <div className="p-4 pt-2 border-t border-slate-200/80 space-y-3 bg-white">
-                <div className="grid grid-cols-2 gap-2.5">
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1">
-                      Tanggal PT Berdiri
-                    </label>
-                    <input
-                      type="date"
-                      value={birthDate}
-                      onChange={(e) => setBirthDate(e.target.value)}
-                      className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-semibold text-slate-800"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1">
-                      Tempat PT Berdiri
-                    </label>
-                    <input
-                      type="text"
-                      value={birthPlace}
-                      onChange={(e) => setBirthPlace(e.target.value)}
-                      placeholder="Contoh: JAKARTA"
-                      className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-semibold uppercase text-slate-800"
-                    />
-                  </div>
-                </div>
-
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Email
-                  </label>
-                  <input
-                    type="email"
-                    value={email}
-                    onChange={(e) => setEmail(e.target.value)}
-                    placeholder="usaha@email.com"
-                    className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-medium text-slate-800"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Alamat Usaha
-                  </label>
-                  <textarea
-                    rows={2}
-                    value={address}
-                    onChange={(e) => setAddress(e.target.value)}
-                    placeholder="Alamat lengkap lokasi outlet / PT"
-                    className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-medium text-slate-800"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Jenis Usaha
-                  </label>
-                  <input
-                    type="text"
-                    value={occupation}
-                    onChange={(e) => setOccupation(e.target.value)}
-                    placeholder="Contoh: Kuliner / F&B / Retail / Jasa"
-                    className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-medium text-slate-800"
-                  />
-                </div>
-              </div>
-            )}
           </div>
 
           <div className="space-y-2.5">
             <button
-              onClick={() => handleSave('merchant', 'ready', false)}
+              disabled={isScanning}
+              onClick={() => handleSave('merchant', 'ready')}
               className="w-full py-3.5 rounded-xl bg-blue-700 hover:bg-blue-800 text-white font-semibold text-base shadow-sm transition"
             >
               Konfirmasi (Siap Input)
             </button>
             <button
-              onClick={() => handleSave('merchant', 'draft', false)}
+              disabled={isScanning}
+              onClick={() => handleSave('merchant', 'draft')}
               className="w-full py-2.5 text-blue-700 font-semibold text-sm hover:bg-blue-50 rounded-xl transition"
             >
               Simpan draf dulu
@@ -1795,7 +1729,7 @@ export default function App() {
                         <div className="text-xs font-mono text-slate-500 mt-1 truncate">
                           {item.type === 'livin'
                             ? `${item.accountNumber || 'No Rek kosong'} • ${item.productName || 'Tabungan Now'}`
-                            : `${item.outletId || 'ID Outlet kosong'} • ${item.idType || 'NPWP'}: ${item.nik || '-'}`}
+                            : `${item.outletId || item.merchantId || 'ID Outlet / MID kosong'} • ${item.idType || 'NPWP'}: ${item.nik || '-'}`}
                         </div>
                       </div>
 
@@ -1871,7 +1805,13 @@ export default function App() {
                     { label: 'Alamat', value: copyItem.address },
                     { label: 'Jenis Usaha', value: copyItem.occupation },
                     { label: 'ID Outlet', value: copyItem.outletId },
-                    { label: 'No. Rekening Bundling', value: copyItem.linkedAccountNumber },
+                    { label: 'Nomor Merchant (MID)', value: copyItem.merchantId },
+                    { label: 'Skala Usaha', value: copyItem.businessScale },
+                    { label: 'Kategori Usaha', value: copyItem.businessCategory },
+                    { label: 'Status Registrasi', value: copyItem.registrationStatus },
+                    { label: 'Nama Pemilik Rekening', value: copyItem.settlementAccountHolder },
+                    { label: 'No. Rekening Penampungan', value: copyItem.settlementAccountNumber },
+                    ...(copyItem.linkedAccountNumber ? [{ label: 'No. Rekening Bundling (data lama)', value: copyItem.linkedAccountNumber }] : []),
                   ]
               ).map((field) => (
                 <div

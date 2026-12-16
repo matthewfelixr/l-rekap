@@ -114,17 +114,25 @@ export async function exportMerchantData(records, salesName = 'Sales', withProof
   const rows = records.map((r, idx) => ({
     'No': idx + 1,
     'Sales': salesName,
-    'ID Outlet': r.outletId || '',
+    'ID Outlet / Merchant ID': r.outletId || r.merchantId || '',
+    'MID (jika berbeda)': r.outletId && r.merchantId ? r.merchantId : '',
     'Tipe Identitas': r.idType || 'NPWP',
     'Nomor Identitas (NPWP/NIB)': r.nik || '',
-    'Nama PT / Perusahaan': r.customerName || '',
-    'No HP PIC': r.phone || '',
+    'Nama Outlet': r.customerName || '',
+    'Level Outlet': r.outletType || '',
+    'Nomor Handphone Outlet': r.phone || '',
     'Tanggal PT Berdiri': r.birthDate || '',
     'Tempat PT Berdiri': r.birthPlace || '',
-    'Email': r.email || '',
-    'Alamat': r.address || '',
+    'Email Outlet': r.email || '',
+    'Status Verifikasi Email': r.emailVerificationStatus || '',
+    'Alamat Outlet': r.address || '',
     'Jenis Usaha': r.occupation || '',
-    'No Rekening Bundling': r.linkedAccountNumber || '',
+    'Skala Usaha': r.businessScale || '',
+    'Kategori Usaha': r.businessCategory || '',
+    'Status Registrasi': r.registrationStatus || '',
+    'Nama Pemilik Rekening': r.settlementAccountHolder || '',
+    'No Rekening Penampungan': r.settlementAccountNumber || '',
+    'No Rekening Bundling (data lama)': r.linkedAccountNumber || '',
   }));
 
   const worksheet = XLSX.utils.json_to_sheet(rows);
@@ -148,7 +156,7 @@ export async function exportMerchantData(records, salesName = 'Sales', withProof
   const imgFolder = zip.folder('Bukti_Foto_Merchant');
   records.forEach((r, idx) => {
     const safeName = (r.customerName || r.outletId || `Merchant_${idx + 1}`).replace(/[^A-Za-z0-9_-]/g, '_');
-    const prefix = `${String(idx + 1).padStart(2, '0')}_${r.outletId || 'Outlet'}_${safeName}`;
+    const prefix = `${String(idx + 1).padStart(2, '0')}_${r.outletId || r.merchantId || 'Outlet'}_${safeName}`;
     if (r.photo1) {
       imgFolder.file(`${prefix}_1_Outlet.jpg`, dataUrlToBlob(r.photo1));
     }
