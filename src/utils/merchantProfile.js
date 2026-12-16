@@ -4,7 +4,7 @@ const labels = [
   ['mid', /^(?:(?:nomor|no\.?)\s+merchant\b(?:\s*\(\s*mid\s*\))?|mid\b)/i],
   ['outletId', /^(?:id\s+outlet|outlet\s+id)\b/i],
   ['outletName', /^nama\s+outlet\b/i],
-  ['outletType', /^(?:tipe|jenis)\s+outlet\b/i],
+  ['outletType', /^(?:tipe|jenis|level)\s+outlet\b/i],
   ['businessType', /^jenis\s+usaha\b/i],
   ['scale', /^skala\s+usaha\b/i],
   ['category', /^kategori\s+usaha\b/i],
@@ -38,7 +38,7 @@ export function parseOutletIdRow(text){
   const t=clean(text).toUpperCase().replace(/^[|:;'" ]+|[|:;'" ]+$/g,'');
   // This stricter validator is only for targeted recovery; the general
   // parser still supports explicitly labelled legacy formats.
-  return /^(?=.{5,32}$)(?=.*[A-Z])(?=.*\d)[A-Z0-9]+(?:-[A-Z0-9]+)*$/.test(t)&&!/^E\d{12}$/.test(t)?t:'';
+  return (/^\d{8}$/.test(t)||/^(?=.{5,32}$)(?=.*[A-Z])(?=.*\d)[A-Z0-9]+(?:-[A-Z0-9]+)*$/.test(t))&&!/^E\d{12}$/.test(t)?t:'';
 }
 export function safeMerchantDiagnostic(result){
   const mask=values=>Object.fromEntries(Object.entries(values||{}).map(([k,v])=>[k,{present:!!v,characters:String(v||'').length}]));
@@ -117,6 +117,19 @@ export function parseMerchantProfile(input){
       }
     }
     add(key,value);
+  }
+  // New UI shows the outlet name as a header card, without a printed label.
+  // Only consider the bounded area between Profil Outlet and Info Outlet.
+  if(!hits.outletName){
+    const top=rows.findIndex(r=>/^[^a-z]*profil\s+outlet\b/i.test(r.text));
+    const bottom=rows.findIndex((r,i)=>i>top&&/^[^a-z]*info\s+outlet\b/i.test(r.text));
+    if(top>=0&&bottom>top&&bottom-top<=6){
+      const names=rows.slice(top+1,bottom).filter(r=>!r.clipped)
+        .map(r=>r.text.replace(/^logo\s+/i,'').trim())
+        .filter(t=>!/^logo$/i.test(t)&&!badge(t)&&!stop(t)&&/^[\p{L}][\p{L}\p{N} .&'()-]{2,80}$/u.test(t)&&!/^standar$/i.test(t));
+      if(names.length===1)add('outletName',names[0]);
+      else if(names.length>1)incomplete.add('outletName');
+    }
   }
   // Unlabelled standalone "Standar" is not evidence of outlet type.
   if(!hits.outletType&&rows.slice(0,8).some(r=>/^standar$/i.test(r.text)))incomplete.add('outletType');
