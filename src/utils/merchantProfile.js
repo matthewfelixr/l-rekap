@@ -138,14 +138,31 @@ export function parseMerchantProfile(input){
       else if(names.length>1)incomplete.add('outletName');
     }
   }
-  // Unlabelled standalone "Standar" is not evidence of outlet type.
-  if(!hits.outletType&&rows.slice(0,8).some(r=>/^standar$/i.test(r.text)))incomplete.add('outletType');
+  // A scrolled or top-cropped profile may omit the Level Outlet label.
+  // Only offer a review candidate when the visible value is in the expected
+  // sequence, immediately before an anchored business type, not in the name card.
+  const contextualCandidates={};
+  if(!hits.outletType){
+    const business=rows.findIndex(r=>identify(r.text)?.[0]==='businessType');
+    const title=rows.findIndex(r=>/^[^a-z]*profil\s+outlet\b/i.test(r.text));
+    const info=rows.findIndex(r=>/^[^a-z]*info\s+outlet\b/i.test(r.text));
+    const otherAnchor=rows.slice(business+1).some(r=>['settlementAccount','outletEmail','outletPhone','outletAddress','outletId','mid'].includes(identify(r.text)?.[0]));
+    if(business>0&&business<=12&&(title>=0&&title<business||info>=0&&info<business||otherAnchor)){
+      const prev=rows[business-1];
+      const token=strip(prev.text).replace(/^[|>'"»]+\s*/,'').trim();
+      // Exact known display value only. Never infer missing or obscured text.
+      if(!prev.clipped&&/^standar$/i.test(token)&&(info<0||business-1>info)){
+        contextualCandidates.outletType='Standar';
+        incomplete.add('outletType');
+      }
+    }
+  }
   const fields={};
   for(const [k,v] of Object.entries(hits)){
     if(v.size>1)conflicts.add(k);
     else if(!incomplete.has(k))fields[k]=[...v.values()][0];
   }
-  return {fields,incomplete:[...incomplete],conflicts:[...conflicts]};
+  return {fields,incomplete:[...incomplete],conflicts:[...conflicts],contextualCandidates};
 }
 export function mergeMerchantPasses(passes){
   const fields={},conflicts=new Set(),incomplete=new Set(),candidates={};
@@ -157,7 +174,11 @@ export function mergeMerchantPasses(passes){
       const ambiguousEmail=key==='outletEmail'&&/(?:[oOiIlL]\d|\d[oOiIlL])/.test(unique[0].split('@')[0]);
       if((critical.has(key)&&values.length<2)||ambiguousEmail){incomplete.add(key);candidates[key]=unique[0];}
       else fields[key]=unique[0];
-    }else if(passes.some(p=>p.incomplete?.includes(key)))incomplete.add(key);
+    }else if(passes.some(p=>p.incomplete?.includes(key))){
+      incomplete.add(key);
+      const contextual=[...new Set(passes.map(p=>p.contextualCandidates?.[key]).filter(Boolean))];
+      if(contextual.length)candidates[key]=contextual.join(' / ');
+    }
   }
   // A value labelled two different ways is not safely mapped.
   for(const a of ['settlementAccount','outletPhone','outletId','mid']){
