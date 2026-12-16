@@ -34,11 +34,12 @@ import {
   compressImage,
   saveAcquisition,
   getAllAcquisitions,
-  deleteAcquisition
+  deleteAcquisition,
+  deleteExportedBatch
 } from './db/storage';
 import { extractTextFromImage, isValidIndonesianNIKStructure, cropKtpCardImage } from './utils/ocr';
 import { exportLivinBulkExcel, exportMerchantData } from './utils/exporter';
-import { scanMerchantProfile } from './utils/merchantOCR';
+import { scanMerchantProfile, merchantScreenPreview } from './utils/merchantOCR';
 
 const DEFAULT_PRODUCTS = [
   'Tabungan Simpanan Pelajar',
@@ -180,6 +181,16 @@ export default function App() {
   const [ktpSuggestions,setKtpSuggestions]=useState({});
   const [scanProgress, setScanProgress] = useState(0);
   const [isExporting, setIsExporting] = useState(false);
+  const [exportedBatches,setExportedBatches]=useState({livin:[],merchant:[]});
+  const [bulkDeleting,setBulkDeleting]=useState(false);
+  const [merchantPreview,setMerchantPreview]=useState(null);
+  const [showOriginalPreview,setShowOriginalPreview]=useState(false);
+  useEffect(()=>{
+    let active=true;
+    setMerchantPreview(null);setShowOriginalPreview(false);
+    if(view==='form-merchant'&&photo1)merchantScreenPreview(photo1).then(v=>{if(active)setMerchantPreview(v);}).catch(()=>{});
+    return ()=>{active=false;};
+  },[view,photo1]);
 
   const [copyItem, setCopyItem] = useState(null);
   const [copiedField, setCopiedField] = useState('');
@@ -247,14 +258,20 @@ export default function App() {
   }
 
   // Keep uncertain OCR candidates local and editable; never auto-commit a guess.
+  function fieldStatus(value,required=false){
+    const filled=Boolean(String(value||'').trim());
+    return <span className={'ml-2 text-[10px] font-medium '+(filled?'text-emerald-700':required?'text-red-600':'text-slate-500')}>{filled?'✓ Terisi':required?'Belum diisi':'Kosong'}</span>;
+  }
+
   function renderKtpSuggestions(field,value,setter) {
     const options=ktpSuggestions[field]||[];
     if(idType!=='KTP'||!photoKtp||!options.length)return null;
     return <div className="mt-1.5 space-y-1 text-xs text-amber-900">
-      <p>Cocokkan dengan foto KTP, lalu pilih atau koreksi manual.</p>
+      <p>Alternatif OCR — belum otomatis diterapkan. Tekan pilihan untuk mengisi, lalu cocokkan dengan foto.</p>
       {options.map((option,i)=><button type="button" key={i} disabled={isScanningKtp}
         aria-pressed={value===option} onClick={()=>setter(option)}
         className={'block w-full text-left rounded-md border px-2 py-2 break-words '+(value===option?'border-amber-600 bg-amber-100':'border-amber-200 bg-white')}>
+        <span className="block text-[10px] font-bold text-amber-800 mb-1">{value===option?'✓ Sedang terisi':'＋ Gunakan hasil ini'}</span>
         {field==='birthDate'?formatDisplayDate(option):option}
       </button>)}
     </div>;
@@ -273,13 +290,14 @@ export default function App() {
     if (!options.length) return null;
     return (
       <div className="mt-1.5 space-y-1 text-xs text-amber-900">
-        <p>Pilih hasil OCR yang sesuai foto, lalu koreksi manual jika perlu.</p>
+        <p>Alternatif OCR — tekan pilihan untuk mengisi kolom. Tetap cocokkan dengan foto.</p>
         {options.map(({key,text},i)=>(
           <button type="button" key={key+'-'+i} disabled={isScanning}
             aria-pressed={value===text}
             onClick={()=>onSelect(text,key)}
             className={'block w-full text-left border rounded-md px-2.5 py-2 break-words '+(value===text?'border-amber-600 bg-amber-100 font-semibold':'border-amber-300 bg-white hover:bg-amber-50')}>
             {keys.length>1 && <span className="block text-[10px] text-slate-500">{key==='mid'?'MID':'ID Outlet'}</span>}
+            <span className="block text-[10px] font-bold text-amber-800 mb-1">{value===text?'✓ Sedang terisi':'＋ Gunakan hasil ini'}</span>
             {text}
           </button>
         ))}
@@ -637,40 +655,57 @@ export default function App() {
     }
   }
 
+  function rememberExport(type,source,ids){
+    const selected=new Set(ids);
+    const snapshot=source.filter(r=>selected.has(r.id)).map(r=>({id:r.id,updatedAt:r.updatedAt}));
+    setExportedBatches(prev=>({...prev,[type]:snapshot}));
+  }
+
   async function handleExportLivin(batchSize, withProofs) {
     setIsExporting(true);
     try {
-      const exportedIds = await exportLivinBulkExcel(livinReadys, batchSize, withProofs);
-      if (
-        exportedIds.length > 0 &&
-        confirm(`Berhasil mengunduh ${exportedIds.length} data Excel Livin'! Hapus ${exportedIds.length} data yang sudah diekspor ini dari memori HP?`)
-      ) {
-        for (const id of exportedIds) {
-          await deleteAcquisition(id);
-        }
-        await refreshData();
-      }
-    } finally {
-      setIsExporting(false);
-    }
+      const source=livinReadys.slice();
+      const ids=await exportLivinBulkExcel(source,batchSize,withProofs);
+      rememberExport('livin',source,ids);
+    } catch {alert('Ekspor gagal. Data tetap tersimpan.');}
+    finally {setIsExporting(false);}
   }
 
   async function handleExportMerchant(withProofs) {
     setIsExporting(true);
     try {
-      const exportedIds = await exportMerchantData(merchantReadys, salesName, withProofs);
-      if (
-        exportedIds.length > 0 &&
-        confirm(`Berhasil mengunduh ${exportedIds.length} data Merchant! Bersihkan data Merchant yang sudah diekspor?`)
-      ) {
-        for (const id of exportedIds) {
-          await deleteAcquisition(id);
-        }
-        await refreshData();
-      }
-    } finally {
-      setIsExporting(false);
-    }
+      const source=merchantReadys.slice();
+      const ids=await exportMerchantData(source,salesName,withProofs);
+      rememberExport('merchant',source,ids);
+    } catch {alert('Ekspor gagal. Data tetap tersimpan.');}
+    finally {setIsExporting(false);}
+  }
+
+  async function handleDeleteExportBatch(type){
+    if(isExporting||bulkDeleting)return;
+    const snapshot=exportedBatches[type]||[];
+    if(!snapshot.length)return;
+    const label=type==='livin'?"Livin'":"Merchant";
+    if(!confirm('Hapus hingga '+snapshot.length+' data '+label+' dari ekspor terakhir? Pastikan file sudah berhasil disimpan dan diperiksa. Draf, data baru dan data yang diedit setelah ekspor tidak dihapus. Tindakan ini tidak dapat dibatalkan.'))return;
+    setBulkDeleting(true);
+    try{
+      const count=await deleteExportedBatch(type,snapshot);
+      setExportedBatches(prev=>({...prev,[type]:[]}));
+      await refreshData();
+      alert(count+' data dihapus.');
+    }catch{alert('Penghapusan gagal. Periksa kembali daftar data.');}
+    finally{setBulkDeleting(false);}
+  }
+
+  function renderBulkDelete(type){
+    const count=exportedBatches[type]?.length||0;
+    return <div className="mt-3 pt-3 border-t border-slate-200">
+      <p className="text-[11px] text-slate-600 mb-2">Unduh tidak menghapus data. Periksa file unduhan sebelum menghapus batch terakhir.</p>
+      <button type="button" disabled={!count||isExporting||bulkDeleting} onClick={()=>handleDeleteExportBatch(type)}
+        className="w-full rounded-xl border border-red-300 text-red-700 bg-white py-2.5 text-xs font-semibold flex justify-center items-center gap-2 disabled:opacity-40">
+        <Trash2 className="w-4 h-4"/> Hapus batch ekspor terakhir ({count})
+      </button>
+    </div>;
   }
 
   function handleCopyText(label, text) {
@@ -922,7 +957,7 @@ export default function App() {
             {/* Key Validation (Nomor Rekening) */}
             <div>
               <label className="flex items-center justify-between text-xs font-bold text-slate-800 mb-1">
-                <span>Key Validation (Nomor Rekening) *</span>
+                <span>Key Validation (Nomor Rekening) <span className="text-red-600">*</span>{fieldStatus(ocrValue,true)}</span>
                 <span className="text-[11px] font-normal text-slate-400">{ocrValue.length} digit</span>
               </label>
               <div className="relative">
@@ -956,7 +991,7 @@ export default function App() {
               <div className="grid grid-cols-3 gap-2.5">
                 <div>
                   <label className="block text-xs font-bold text-slate-800 mb-1">
-                    Tipe ID *
+                    Tipe ID <span className="text-red-600">*</span>
                   </label>
                   <select
                     value={idType}
@@ -982,7 +1017,7 @@ export default function App() {
 
                 <div className="col-span-2">
                   <label className="flex items-center justify-between text-xs font-bold text-slate-800 mb-1">
-                    <span>{idType === 'KTP' ? 'Nomor Identitas (NIK) *' : 'Nomor Paspor *'}</span>
+                    <span>{idType === 'KTP' ? 'Nomor Identitas (NIK)' : 'Nomor Paspor'} <span className="text-red-600">*</span>{fieldStatus(nik,true)}</span>
                     {idType === 'KTP' && (
                       <span className={`text-[11px] font-semibold ${nik.length === 16 ? 'text-emerald-600' : 'text-slate-400'}`}>
                         {nik.length}/16
@@ -1118,7 +1153,7 @@ export default function App() {
             {/* Nama Lengkap* */}
             <div>
               <label className="block text-xs font-bold text-slate-800 mb-1">
-                Nama Lengkap *
+                Nama Lengkap <span className="text-red-600">*</span>{fieldStatus(customerName,true)}
               </label>
               <input
                 type="text"
@@ -1134,7 +1169,7 @@ export default function App() {
             {/* No HP* */}
             <div>
               <label className="block text-xs font-bold text-slate-800 mb-1">
-                No HP *
+                No HP <span className="text-red-600">*</span>{fieldStatus(phone,true)}
               </label>
               <input
                 type="tel"
@@ -1149,7 +1184,7 @@ export default function App() {
             {/* Nama Produk* */}
             <div>
               <div className="flex items-center justify-between mb-1">
-                <label className="text-xs font-bold text-slate-800">Nama Produk *</label>
+                <label className="text-xs font-bold text-slate-800">Nama Produk <span className="text-red-600">*</span>{fieldStatus(productName,true)}</label>
                 <button
                   type="button"
                   onClick={() => setShowAddProduct(!showAddProduct)}
@@ -1193,7 +1228,7 @@ export default function App() {
             {/* Inisiatif* */}
             <div>
               <div className="flex items-center justify-between mb-1">
-                <label className="text-xs font-bold text-slate-800">Inisiatif *</label>
+                <label className="text-xs font-bold text-slate-800">Inisiatif <span className="text-red-600">*</span>{fieldStatus(initiative,true)}</label>
                 <button
                   type="button"
                   onClick={() => setShowAddInitiative(!showAddInitiative)}
@@ -1431,7 +1466,8 @@ export default function App() {
             />
             {photo1 ? (
               <div className="relative rounded-xl overflow-hidden border border-slate-200 bg-slate-50">
-                <img src={photo1} alt="ID Outlet" className="w-full h-36 object-cover" />
+                <img src={showOriginalPreview?photo1:(merchantPreview||photo1)} alt="Profil Outlet" className="block w-full h-auto object-contain" />
+                {merchantPreview&&<button type="button" onClick={()=>setShowOriginalPreview(v=>!v)} className="absolute top-2 left-2 bg-white/95 rounded-lg px-3 py-2 text-xs font-semibold shadow">{showOriginalPreview?'Lihat crop layar':'Lihat foto asli'}</button>}
                 <button
                   type="button"
                   disabled={isScanning}
@@ -1552,6 +1588,9 @@ export default function App() {
               <div>
                 <label className="block text-xs font-bold mb-1">Nomor {idType==='KTP'?'NIK':idType||'Identitas'}</label>
                 <input type="text" inputMode="numeric" disabled={!idType} maxLength={idType==='NIB'?13:16} value={nik} onChange={e=>setNik(e.target.value.replace(/\D/g,''))} placeholder="Isi manual" className="w-full rounded-xl border border-slate-300 px-3 py-2.5 text-sm disabled:bg-slate-100"/>
+                {idType&&<p className={'mt-1 text-[11px] '+((idType==='NPWP'?[15,16].includes(nik.length):idType==='NIB'?nik.length===13:nik.length===16&&isValidIndonesianNIKStructure(nik))?'text-emerald-700':'text-amber-700')}>
+                  {nik.length}/{idType==='NPWP'?'15–16':idType==='NIB'?13:16} digit · {idType==='KTP'?'NIK dengan struktur valid':idType==='NPWP'?'15 atau 16 digit':'13 digit'}
+                </p>}
               </div>
             </div>
             <div>
@@ -1570,14 +1609,14 @@ export default function App() {
               ['outletAddress','Alamat Outlet',address,setAddress,'textarea']
             ].map(([field,label,value,setter,type])=>(
               <div key={label}>
-                <label className="block text-xs font-bold text-slate-800 mb-1">{label}</label>
+                <label className="block text-xs font-bold text-slate-800 mb-1">{label}{fieldStatus(value)}</label>
                 {type==='textarea'?<textarea rows={3} value={value} onChange={e=>setter(e.target.value)} placeholder={label} className="w-full px-3 py-2.5 rounded-xl border border-slate-300 text-sm" />:
                 <input type={type} value={value} onChange={e=>setter(e.target.value)} placeholder={label} className="w-full px-3 py-2.5 rounded-xl border border-slate-300 text-sm" />}
                 {renderMerchantCandidates([field],value,setter)}
               </div>
             ))}
             <div>
-              <label className="block text-xs font-bold text-slate-800 mb-1">ID Outlet / Merchant ID *</label>
+              <label className="block text-xs font-bold text-slate-800 mb-1">ID Outlet / Merchant ID <span className="text-red-600">*</span>{fieldStatus(ocrValue||merchantProfile.mid,true)}</label>
               <input type="text" value={ocrValue||merchantProfile.mid||''} onChange={e=>{
                 const v=e.target.value.toUpperCase();
                 if(!ocrValue&&merchantProfile.mid){setMerchantField('mid',v);}
@@ -1696,6 +1735,7 @@ export default function App() {
                 </span>
               </button>
             </div>
+            {renderBulkDelete('livin')}
           </div>
 
           {/* KARTU ARSIP & FOTO BUKTI LIVIN' MERCHANT */}
@@ -1726,6 +1766,7 @@ export default function App() {
                   <Download className="w-3.5 h-3.5" /> Excel + Foto ZIP
                 </button>
               </div>
+              {renderBulkDelete('merchant')}
             </div>
           )}
 
