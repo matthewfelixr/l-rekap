@@ -161,6 +161,8 @@ export default function App() {
 
   const [linkedAccount, setLinkedAccount] = useState(''); // Legacy bundling records only; never populate from settlement OCR.
   const [settlementAccountNumber, setSettlementAccountNumber] = useState('');
+  const [merchantProfile, setMerchantProfile] = useState({});
+  const setMerchantField = (key, value) => setMerchantProfile(prev => ({...prev,[key]:value}));
   const [merchantScan, setMerchantScan] = useState(null);
   const merchantScanToken = useRef(0);
   const merchantBusy = useRef(false);
@@ -272,6 +274,7 @@ export default function App() {
     setOccupation('');
     setLinkedAccount('');
     setSettlementAccountNumber('');
+    setMerchantProfile({});
     setIsScanning(false);
     setIsScanningKtp(false);
     setKtpScanStatus(null);
@@ -316,12 +319,16 @@ export default function App() {
     setKtpScanStatus(null);
 
     const hasAnyOptional = Boolean(
-      item.gender || item.birthDate || item.birthPlace || item.email || item.address || item.occupation
+      item.gender || item.birthDate || item.birthPlace || item.email || item.address || item.occupation || item.businessScale || item.businessCategory || item.registrationStatus || item.settlementAccountHolder
     );
     setShowOptionalFields(hasAnyOptional);
 
     setLinkedAccount(item.linkedAccountNumber || '');
     setSettlementAccountNumber(item.type === 'merchant' ? (item.settlementAccountNumber || '') : '');
+    setMerchantProfile(item.type === 'merchant' ? {
+      mid:item.merchantId||'',scale:item.businessScale||'',category:item.businessCategory||'',
+      status:item.registrationStatus||'',accountHolder:item.settlementAccountHolder||''
+    } : {});
     setView(item.type === 'livin' ? 'form-livin' : 'form-merchant');
   }
 
@@ -417,6 +424,14 @@ export default function App() {
         setMerchantScan(result);
         const fields=result.fields;
         if(fields.outletId)setOcrValue(prev=>prev||fields.outletId);
+        setMerchantProfile(prev=>{
+          const next={...prev};
+          for(const key of ['mid','scale','category','status','accountHolder']){
+            if(fields[key]&&!prev[key])next[key]=fields[key];
+          }
+          return next;
+        });
+        if(['scale','category','status','accountHolder'].some(key=>fields[key]))setShowOptionalFields(true);
         if(fields.outletName)setCustomerName(prev=>prev||fields.outletName);
         if(/^\d{13}$/.test(fields.settlementAccount||''))setSettlementAccountNumber(prev=>prev||fields.settlementAccount);
         if(fields.businessType){setOccupation(prev=>prev||fields.businessType);setShowOptionalFields(true);}
@@ -524,8 +539,8 @@ export default function App() {
         alert('No HP PIC wajib diisi sebelum konfirmasi.');
         return;
       }
-      if (!ocrValue.trim()) {
-        alert('ID Outlet wajib diisi sebelum konfirmasi.');
+      if (!ocrValue.trim() && !String(merchantProfile.mid||'').trim()) {
+        alert('ID Outlet atau Nomor Merchant (MID) wajib diisi sebelum konfirmasi.');
         return;
       }
     }
@@ -549,6 +564,11 @@ export default function App() {
       outletId: type === 'merchant' ? ocrValue.trim().toUpperCase() : '',
       linkedAccountNumber: type === 'merchant' ? linkedAccount : '', // preserve legacy data on edit
       settlementAccountNumber: type === 'merchant' ? settlementAccountNumber.trim() : '',
+      merchantId: type === 'merchant' ? (merchantProfile.mid||'').trim().toUpperCase() : '',
+      businessScale: type === 'merchant' ? (merchantProfile.scale||'').trim() : '',
+      businessCategory: type === 'merchant' ? (merchantProfile.category||'').trim() : '',
+      registrationStatus: type === 'merchant' ? (merchantProfile.status||'').trim() : '',
+      settlementAccountHolder: type === 'merchant' ? (merchantProfile.accountHolder||'').trim() : '',
       gender: type === 'livin' ? gender : '',
       birthDate,
       birthPlace: birthPlace.trim().toUpperCase(),
@@ -630,7 +650,8 @@ export default function App() {
     if (r.type === 'livin') {
       if (r.accountNumber) accCounts[r.accountNumber] = (accCounts[r.accountNumber] || 0) + 1;
     } else if (r.type === 'merchant') {
-      if (r.outletId) outletCounts[r.outletId] = (outletCounts[r.outletId] || 0) + 1;
+      if (r.outletId) outletCounts['outlet:'+r.outletId] = (outletCounts['outlet:'+r.outletId] || 0) + 1;
+      if (r.merchantId) outletCounts['mid:'+r.merchantId] = (outletCounts['mid:'+r.merchantId] || 0) + 1;
     }
   });
 
@@ -638,7 +659,7 @@ export default function App() {
     if (item.type === 'livin') {
       return Boolean(item.accountNumber && accCounts[item.accountNumber] > 1);
     }
-    return Boolean(item.outletId && outletCounts[item.outletId] > 1);
+    return Boolean((item.outletId && outletCounts['outlet:'+item.outletId] > 1) || (item.merchantId && outletCounts['mid:'+item.merchantId] > 1));
   }
 
   const totalDuplicates = records.filter(isRecordDuplicate).length;
@@ -1395,13 +1416,11 @@ export default function App() {
                   {Object.entries({outletName:'Nama Outlet',businessType:'Jenis Usaha',scale:'Skala Usaha',category:'Kategori Usaha',status:'Status Registrasi',outletId:'ID Outlet',mid:'Nomor Merchant (MID)',settlementAccount:'Rekening Penampungan',accountHolder:'Nama Pemilik Rekening'}).filter(([key])=>merchantScan.fields[key]).map(([key,label])=>(
                     <div key={key} className="flex justify-between gap-2"><span className="text-slate-600">{label}</span><b className="text-right break-all">{merchantScan.fields[key]}</b></div>
                   ))}
-                  {merchantScan.fields.mid && <button type="button" disabled={isScanning} className="w-full border border-amber-300 bg-white rounded-lg p-2 font-semibold" onClick={()=>{
-                    if(window.confirm('Pastikan sistem tujuan memang menerima MID sebagai ID Outlet. Gunakan MID ini?'))setOcrValue(merchantScan.fields.mid);
-                  }}>Gunakan MID sebagai ID Outlet</button>}
+
                   {merchantScan.fields.settlementAccount && settlementAccountNumber !== merchantScan.fields.settlementAccount && <button type="button" disabled={isScanning} className="w-full border border-amber-300 bg-white rounded-lg p-2 font-semibold" onClick={()=>{
                     if(window.confirm('Ganti nomor rekening penampungan dengan hasil OCR? Cocokkan seluruh digit dengan foto.'))setSettlementAccountNumber(merchantScan.fields.settlementAccount);
                   }}>Gunakan rekening penampungan hasil OCR</button>}
-                  <p className="text-slate-600">Nama outlet belum tentu nama badan hukum. Verifikasi seluruh nilai sebelum konfirmasi. NPWP/NIB/NIK dan nomor HP PIC tetap diisi manual.</p>
+                  <p className="text-slate-600">Field yang tersedia diisi otomatis jika masih kosong. MID dan ID Outlet disimpan terpisah. Cocokkan semua nilai dengan foto; nama outlet belum tentu nama badan hukum.</p>
                 </>
               )}
               {!!merchantScan.conflicts.length && <p className="text-amber-800">Ada hasil pembacaan berbeda; field yang konflik tidak diisi otomatis.</p>}
@@ -1469,7 +1488,7 @@ export default function App() {
             {/* ID Outlet* */}
             <div>
               <label className="block text-xs font-bold text-slate-800 mb-1">
-                ID Outlet *
+                ID Outlet (atau isi MID)
               </label>
               <div className="relative">
                 <input
@@ -1481,6 +1500,13 @@ export default function App() {
                 />
                 <Pencil className="w-4 h-4 text-slate-400 absolute right-3 top-3 pointer-events-none" />
               </div>
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold text-slate-800 mb-1">Nomor Merchant (MID)</label>
+              <input type="text" value={merchantProfile.mid||''} onChange={e=>setMerchantField('mid',e.target.value.toUpperCase())}
+                placeholder="Nomor Merchant dari Profil Outlet" className="w-full px-3.5 py-2.5 rounded-xl border border-amber-300 bg-amber-50/30 font-mono text-sm font-semibold" />
+              <p className="mt-1 text-[10px] text-slate-500">ID Outlet dan MID berbeda; isi salah satu untuk rekap lokal.</p>
             </div>
 
             {/* Rekening penampungan merchant, independent of Livin acquisition */}
@@ -1545,7 +1571,7 @@ export default function App() {
             {/* Nama PT / Perusahaan* */}
             <div>
               <label className="block text-xs font-bold text-slate-800 mb-1">
-                Nama PT / Perusahaan *
+                Nama PT / Perusahaan / Outlet *
               </label>
               <input
                 type="text"
@@ -1584,7 +1610,7 @@ export default function App() {
                   Data Tambahan Merchant (Opsional)
                 </div>
                 <div className="text-[11px] text-slate-500">
-                  Tanggal & Tempat PT Berdiri, Email, Alamat, Jenis Usaha
+                  Jenis Usaha, Skala, Kategori, Status, Pemilik Rekening & data lainnya
                 </div>
               </div>
               {showOptionalFields ? (
@@ -1661,6 +1687,18 @@ export default function App() {
                     className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-medium text-slate-800"
                   />
                 </div>
+                {[
+                  ['scale','Skala Usaha'],
+                  ['category','Kategori Usaha'],
+                  ['status','Status Registrasi'],
+                  ['accountHolder','Nama Pemilik Rekening']
+                ].map(([key,label])=>(
+                  <div key={key}>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">{label}</label>
+                    <input type="text" value={merchantProfile[key]||''} onChange={e=>setMerchantField(key,e.target.value)}
+                      placeholder={label} className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-medium text-slate-800" />
+                  </div>
+                ))}
               </div>
             )}
           </div>
@@ -1855,7 +1893,7 @@ export default function App() {
                         <div className="text-xs font-mono text-slate-500 mt-1 truncate">
                           {item.type === 'livin'
                             ? `${item.accountNumber || 'No Rek kosong'} • ${item.productName || 'Tabungan Now'}`
-                            : `${item.outletId || 'ID Outlet kosong'} • ${item.idType || 'NPWP'}: ${item.nik || '-'}`}
+                            : `${item.outletId || item.merchantId || 'ID Outlet / MID kosong'} • ${item.idType || 'NPWP'}: ${item.nik || '-'}`}
                         </div>
                       </div>
 
@@ -1931,6 +1969,11 @@ export default function App() {
                     { label: 'Alamat', value: copyItem.address },
                     { label: 'Jenis Usaha', value: copyItem.occupation },
                     { label: 'ID Outlet', value: copyItem.outletId },
+                    { label: 'Nomor Merchant (MID)', value: copyItem.merchantId },
+                    { label: 'Skala Usaha', value: copyItem.businessScale },
+                    { label: 'Kategori Usaha', value: copyItem.businessCategory },
+                    { label: 'Status Registrasi', value: copyItem.registrationStatus },
+                    { label: 'Nama Pemilik Rekening', value: copyItem.settlementAccountHolder },
                     { label: 'No. Rekening Penampungan', value: copyItem.settlementAccountNumber },
                     ...(copyItem.linkedAccountNumber ? [{ label: 'No. Rekening Bundling (data lama)', value: copyItem.linkedAccountNumber }] : []),
                   ]
