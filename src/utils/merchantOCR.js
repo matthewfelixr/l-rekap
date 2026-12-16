@@ -63,6 +63,8 @@ function contrastView(image,margin,gain,radius){
 export async function scanMerchantProfile(file,onProgress=()=>{}){
   let worker,timer,expired=false;
   const passes=[];
+  const debug=import.meta.env.DEV && sessionStorage.getItem('lrekapMerchantDebug')==='1';
+  const started=performance.now();
   try{
     onProgress(4);
     const images=views(await load(file));
@@ -80,9 +82,12 @@ export async function scanMerchantProfile(file,onProgress=()=>{}){
     const run=async(image,psm)=>{
       onProgress(progress);progress=Math.min(94,progress+11);
       await worker.setParameters({tessedit_pageseg_mode:psm,tessedit_char_whitelist:''});
+      const startedPass=performance.now();
       const {data}=await worker.recognize(image);
       const lines=(data.lines||[]).map(l=>({text:l.text,clipped:!!l.bbox&&(l.bbox.y0<=2||l.bbox.y1>=image.height-2||l.bbox.x0<=2||l.bbox.x1>=image.width-2)}));
-      passes.push(parseMerchantProfile(lines.length?lines:data.text));
+      const parsed=parseMerchantProfile(lines.length?lines:data.text);
+      passes.push(parsed);
+      if(debug)console.log('[Merchant OCR pass JSON]',JSON.stringify({pass:passes.length,psm,width:image.width,height:image.height,ms:Math.round(performance.now()-startedPass),rawText:data.text,parsed},null,2));
     };
     const complete=()=>{
       const {fields:f,conflicts}=mergeMerchantPasses(passes);
@@ -100,6 +105,8 @@ export async function scanMerchantProfile(file,onProgress=()=>{}){
       await run(contrastView(images[1],0,3.5,20),'6');
     }
     console.info('[L-Rekap Merchant OCR] passes:',passes.length,'fields:',Object.keys(mergeMerchantPasses(passes).fields).length);
-    onProgress(100);return mergeMerchantPasses(passes);
+    const result=mergeMerchantPasses(passes);
+    if(debug)console.log('[Merchant OCR final JSON]',JSON.stringify({...result,ms:Math.round(performance.now()-started)},null,2));
+    onProgress(100);return result;
   }finally{if(worker)await worker.terminate().catch(()=>{});}
 }
