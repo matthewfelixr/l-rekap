@@ -21,7 +21,6 @@ import {
   BarChart2,
   ShieldCheck,
   Loader2,
-  Link2,
   Copy,
   Check,
   Plus,
@@ -160,7 +159,8 @@ export default function App() {
   const [address, setAddress] = useState('');
   const [occupation, setOccupation] = useState('');
 
-  const [linkedAccount, setLinkedAccount] = useState('');
+  const [linkedAccount, setLinkedAccount] = useState(''); // Legacy bundling records only; never populate from settlement OCR.
+  const [settlementAccountNumber, setSettlementAccountNumber] = useState('');
   const [merchantScan, setMerchantScan] = useState(null);
   const merchantScanToken = useRef(0);
   const merchantBusy = useRef(false);
@@ -271,6 +271,7 @@ export default function App() {
     setAddress('');
     setOccupation('');
     setLinkedAccount('');
+    setSettlementAccountNumber('');
     setIsScanning(false);
     setIsScanningKtp(false);
     setKtpScanStatus(null);
@@ -279,15 +280,16 @@ export default function App() {
     setShowAddInitiative(false);
   }
 
-  function openNewForm(type, prefillLinkedAccount = '') {
+  function openNewForm(type) {
     resetForm(type);
-    if (prefillLinkedAccount) {
-      setLinkedAccount(prefillLinkedAccount);
-    }
     setView(type === 'livin' ? 'form-livin' : 'form-merchant');
   }
 
   function openEditDraft(item) {
+    merchantScanToken.current++;
+    merchantBusy.current=false;
+    setMerchantScan(null);
+    setIsScanning(false);
     ktpScanToken.current += 1;
     ktpScanBusy.current = false;
     setIsScanningKtp(false);
@@ -319,6 +321,7 @@ export default function App() {
     setShowOptionalFields(hasAnyOptional);
 
     setLinkedAccount(item.linkedAccountNumber || '');
+    setSettlementAccountNumber(item.type === 'merchant' ? (item.settlementAccountNumber || '') : '');
     setView(item.type === 'livin' ? 'form-livin' : 'form-merchant');
   }
 
@@ -415,6 +418,7 @@ export default function App() {
         const fields=result.fields;
         if(fields.outletId)setOcrValue(prev=>prev||fields.outletId);
         if(fields.outletName)setCustomerName(prev=>prev||fields.outletName);
+        if(/^\d{13}$/.test(fields.settlementAccount||''))setSettlementAccountNumber(prev=>prev||fields.settlementAccount);
         if(fields.businessType){setOccupation(prev=>prev||fields.businessType);setShowOptionalFields(true);}
       } catch {
         if(token===merchantScanToken.current)setMerchantScan({fields:{},conflicts:[],failed:true});
@@ -457,7 +461,7 @@ export default function App() {
   const isNikInvalidDate =
     idType === 'KTP' && nik.length === 16 && !isValidIndonesianNIKStructure(nik);
 
-  async function handleSave(type, status, continueToMerchant = false) {
+  async function handleSave(type, status) {
     if (ktpScanBusy.current || isScanning) {
       alert('OCR masih berjalan. Selesaikan pembacaan sebelum menyimpan.');
       return;
@@ -504,6 +508,10 @@ export default function App() {
     }
 
     if (type === 'merchant' && status === 'ready') {
+      if (settlementAccountNumber && !/^\d{13}$/.test(settlementAccountNumber)) {
+        alert('Nomor rekening penampungan harus 13 digit. Periksa foto atau kosongkan jika belum tersedia.');
+        return;
+      }
       if (!nik.trim()) {
         alert(`Nomor ${idType} wajib diisi sebelum konfirmasi.`);
         return;
@@ -539,7 +547,8 @@ export default function App() {
       subInitiative: type === 'livin' ? subInitiative.trim() : '',
       accountNumber: type === 'livin' ? ocrValue.trim() : '',
       outletId: type === 'merchant' ? ocrValue.trim().toUpperCase() : '',
-      linkedAccountNumber: type === 'merchant' ? linkedAccount : '',
+      linkedAccountNumber: type === 'merchant' ? linkedAccount : '', // preserve legacy data on edit
+      settlementAccountNumber: type === 'merchant' ? settlementAccountNumber.trim() : '',
       gender: type === 'livin' ? gender : '',
       birthDate,
       birthPlace: birthPlace.trim().toUpperCase(),
@@ -551,12 +560,8 @@ export default function App() {
     await saveAcquisition(record);
     await refreshData();
 
-    if (continueToMerchant && type === 'livin') {
-      openNewForm('merchant', ocrValue.trim());
-    } else {
-      resetForm();
-      setView('rekap');
-    }
+    resetForm();
+    setView('rekap');
   }
 
   async function handleDelete(id) {
@@ -1292,22 +1297,14 @@ export default function App() {
 
           <div className="space-y-2.5">
             <button
-              onClick={() => handleSave('livin', 'ready', false)}
+              onClick={() => handleSave('livin', 'ready')}
               disabled={isScanningKtp || isScanning}
               className="w-full py-3.5 rounded-xl bg-blue-700 hover:bg-blue-800 text-white font-semibold text-base shadow-sm transition"
             >
               Konfirmasi (Siap Input)
             </button>
             <button
-              onClick={() => handleSave('livin', 'ready', true)}
-              disabled={isScanningKtp || isScanning}
-              className="w-full py-3 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300 font-semibold text-sm flex items-center justify-center gap-2 transition"
-            >
-              <Link2 className="w-4 h-4" />
-              Konfirmasi & Lanjut Livin' Merchant
-            </button>
-            <button
-              onClick={() => handleSave('livin', 'draft', false)}
+              onClick={() => handleSave('livin', 'draft')}
               disabled={isScanningKtp || isScanning}
               className="w-full py-2.5 text-blue-700 font-semibold text-sm hover:bg-blue-50 rounded-xl transition"
             >
@@ -1327,16 +1324,6 @@ export default function App() {
             <h1 className="text-xl font-bold text-slate-900">Akuisisi Livin' Merchant</h1>
           </div>
 
-          {linkedAccount && (
-            <div className="mb-4 px-3.5 py-2.5 rounded-xl bg-blue-50 border border-blue-200 flex items-center justify-between text-xs">
-              <span className="text-blue-800 font-medium flex items-center gap-1.5">
-                <Link2 className="w-4 h-4" /> Bundling Rek: <b>{linkedAccount}</b>
-              </span>
-              <button onClick={() => setLinkedAccount('')} className="text-blue-600 underline">
-                Lepas
-              </button>
-            </div>
-          )}
 
           {/* FOTO 1: ID OUTLET */}
           <div className="mb-4">
@@ -1411,9 +1398,9 @@ export default function App() {
                   {merchantScan.fields.mid && <button type="button" disabled={isScanning} className="w-full border border-amber-300 bg-white rounded-lg p-2 font-semibold" onClick={()=>{
                     if(window.confirm('Pastikan sistem tujuan memang menerima MID sebagai ID Outlet. Gunakan MID ini?'))setOcrValue(merchantScan.fields.mid);
                   }}>Gunakan MID sebagai ID Outlet</button>}
-                  {merchantScan.fields.settlementAccount && <button type="button" disabled={isScanning} className="w-full border border-amber-300 bg-white rounded-lg p-2 font-semibold" onClick={()=>{
-                    if(window.confirm('Pastikan rekening penampungan ini sama dengan rekening bundling. Gunakan rekening ini?'))setLinkedAccount(merchantScan.fields.settlementAccount);
-                  }}>Gunakan sebagai rekening bundling</button>}
+                  {merchantScan.fields.settlementAccount && settlementAccountNumber !== merchantScan.fields.settlementAccount && <button type="button" disabled={isScanning} className="w-full border border-amber-300 bg-white rounded-lg p-2 font-semibold" onClick={()=>{
+                    if(window.confirm('Ganti nomor rekening penampungan dengan hasil OCR? Cocokkan seluruh digit dengan foto.'))setSettlementAccountNumber(merchantScan.fields.settlementAccount);
+                  }}>Gunakan rekening penampungan hasil OCR</button>}
                   <p className="text-slate-600">Nama outlet belum tentu nama badan hukum. Verifikasi seluruh nilai sebelum konfirmasi. NPWP/NIB/NIK dan nomor HP PIC tetap diisi manual.</p>
                 </>
               )}
@@ -1494,6 +1481,21 @@ export default function App() {
                 />
                 <Pencil className="w-4 h-4 text-slate-400 absolute right-3 top-3 pointer-events-none" />
               </div>
+            </div>
+
+            {/* Rekening penampungan merchant, independent of Livin acquisition */}
+            <div>
+              <label className="block text-xs font-bold text-slate-800 mb-1">Nomor Rekening Penampungan</label>
+              <input
+                type="text"
+                inputMode="numeric"
+                maxLength={13}
+                value={settlementAccountNumber}
+                onChange={(e) => setSettlementAccountNumber(e.target.value.replace(/\D/g, '').slice(0,13))}
+                placeholder="13 digit nomor rekening"
+                className="w-full px-3.5 py-2.5 rounded-xl border border-amber-300 bg-amber-50/30 font-mono text-sm font-semibold text-slate-900 focus:outline-none focus:border-amber-600"
+              />
+              <p className="mt-1 text-[10px] text-slate-500">{merchantScan?.fields.settlementAccount && settlementAccountNumber===merchantScan.fields.settlementAccount ? 'Hasil OCR — cocokkan seluruh digit dengan foto.' : 'Isi manual atau scan Profil Outlet.'}</p>
             </div>
 
             {/* Tipe Identitas* & Nomor NPWP / NIB* */}
@@ -1666,14 +1668,14 @@ export default function App() {
           <div className="space-y-2.5">
             <button
               disabled={isScanning}
-              onClick={() => handleSave('merchant', 'ready', false)}
+              onClick={() => handleSave('merchant', 'ready')}
               className="w-full py-3.5 rounded-xl bg-blue-700 hover:bg-blue-800 text-white font-semibold text-base shadow-sm transition"
             >
               Konfirmasi (Siap Input)
             </button>
             <button
               disabled={isScanning}
-              onClick={() => handleSave('merchant', 'draft', false)}
+              onClick={() => handleSave('merchant', 'draft')}
               className="w-full py-2.5 text-blue-700 font-semibold text-sm hover:bg-blue-50 rounded-xl transition"
             >
               Simpan draf dulu
@@ -1929,7 +1931,8 @@ export default function App() {
                     { label: 'Alamat', value: copyItem.address },
                     { label: 'Jenis Usaha', value: copyItem.occupation },
                     { label: 'ID Outlet', value: copyItem.outletId },
-                    { label: 'No. Rekening Bundling', value: copyItem.linkedAccountNumber },
+                    { label: 'No. Rekening Penampungan', value: copyItem.settlementAccountNumber },
+                    ...(copyItem.linkedAccountNumber ? [{ label: 'No. Rekening Bundling (data lama)', value: copyItem.linkedAccountNumber }] : []),
                   ]
               ).map((field) => (
                 <div
