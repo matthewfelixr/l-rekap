@@ -26,8 +26,24 @@ const labelText=s=>s.replace(/^[\s_|'’"\\»]+/,'')
   .replace(/^emai[lj/!|]\s*[/]?\s*[oq0]ut[li]et/i,'Email Outlet')
   .replace(/^alamat\s*out[l i]et/i,'Alamat Outlet')
   .replace(/^nomor handphone\s+(?:gutiet|outiet)/i,'Nomor Handphone Outlet')
-  .replace(/^(?:id|[d0])\s+[oq0]ut[li]et\b/i,'ID Outlet');
+  .replace(/^(?:[i1l|]d|[d0])\s*[oq0]ut[li1]et\b/i,'ID Outlet');
 const identify=s=>labels.find(([,rx])=>rx.test(labelText(s)));
+// Only accept an explicit ID Outlet anchor. Never assume that the bottom-most
+// code, an account number, or a merchant MID is an outlet ID.
+export function isOutletIdLabel(text){
+  const t=clean(text).replace(/^[\s_|'’"\\]+/,'').replace(/\s+/g,'');
+  return /^(?:[i1l|]d|d)[oq0]ut[li1]et(?:[:;.,@©®?]*)$/i.test(t);
+}
+export function parseOutletIdRow(text){
+  const t=clean(text).toUpperCase().replace(/^[|:;'" ]+|[|:;'" ]+$/g,'');
+  // This stricter validator is only for targeted recovery; the general
+  // parser still supports explicitly labelled legacy formats.
+  return /^(?=.{5,32}$)(?=.*[A-Z])(?=.*\d)[A-Z0-9]+(?:-[A-Z0-9]+)*$/.test(t)&&!/^E\d{12}$/.test(t)?t:'';
+}
+export function safeMerchantDiagnostic(result){
+  const mask=values=>Object.fromEntries(Object.entries(values||{}).map(([k,v])=>[k,{present:!!v,characters:String(v||'').length}]));
+  return {fields:mask(result.fields),candidates:mask(result.candidates),incomplete:result.incomplete||[],conflicts:result.conflicts||[]};
+}
 const stop=s=>identify(s)||/^[<€‹©®@\s]*?(?:profil\s+outlet|info\s+outlet|nama\s+resmi|pastikan\s+data)\b/i.test(s);
 const badge=s=>{const m=strip(s).match(/^(sudah\s+terverifikasi|belum\s+terverifikasi|terverifikasi)$/i);return m?m[1]:'';};
 function candidate(field,value){
