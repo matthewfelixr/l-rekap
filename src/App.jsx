@@ -40,6 +40,7 @@ import {
 import { extractTextFromImage, isValidIndonesianNIKStructure, cropKtpCardImage } from './utils/ocr';
 import { exportLivinBulkExcel, exportMerchantData } from './utils/exporter';
 import { scanMerchantProfile, merchantScreenPreview } from './utils/merchantOCR';
+import { filterRecap, recapDay, recapDateLabel, recapTime, maskRecap } from './utils/recapView.js';
 
 const DEFAULT_PRODUCTS = [
   'Tabungan Simpanan Pelajar',
@@ -104,6 +105,16 @@ function formatDisplayDate(isoDate) {
 
 export default function App() {
   const [view, setView] = useState('home');
+  const [recapFilters,setRecapFilters]=useState({tab:'all',query:'',status:'all',product:'all',date:'all',from:'',to:'',sort:'new'});
+  const [recapLimit,setRecapLimit]=useState(20);
+  function changeRecapFilter(key,value){
+    setRecapFilters(prev=>({...prev,[key]:value,...(key==='tab'?{product:'all'}:{})}));
+    setRecapLimit(20);
+  }
+  function resetRecapFilters(){
+    setRecapFilters({tab:'all',query:'',status:'all',product:'all',date:'all',from:'',to:'',sort:'new'});
+    setRecapLimit(20);
+  }
   const [records, setRecords] = useState([]);
   const [storageStatus, setStorageStatus] = useState({ persisted: false, usageMB: '0' });
   const [salesName, setSalesName] = useState(() => localStorage.getItem('lrekap_sales_name') || 'Sales KC Falatehan');
@@ -802,6 +813,10 @@ export default function App() {
   }
 
   const totalDuplicates = records.filter(isRecordDuplicate).length;
+  const filteredRecap=view==='rekap'?filterRecap(records,recapFilters):[];
+  const visibleRecap=filteredRecap.slice(0,recapLimit);
+  const recapProducts=[...new Set([...productList,...records.filter(r=>r.type==='livin').map(r=>r.productName||'Tabungan Now')])];
+  const recapRangeInvalid=recapFilters.date==='range'&&recapFilters.from&&recapFilters.to&&recapFilters.from>recapFilters.to;
 
   return (
     <div className="min-h-screen max-w-md mx-auto bg-white shadow-xl flex flex-col justify-between relative">
@@ -1833,15 +1848,70 @@ export default function App() {
           {/* RINCIAN DATA + TOMBOL SALIN UNTUK LIVIN & MERCHANT */}
           {records.length > 0 && (
             <div>
-              <h3 className="text-sm font-bold text-slate-700 mb-2.5">
-                Rincian Data ({livinDrafts.length} Draf Livin' • {merchantDrafts.length} Draf Merchant)
-              </h3>
+              <div className="flex items-center justify-between mb-3">
+                <h3 className="text-base font-bold text-slate-800">Rincian Data</h3>
+                <span className="text-xs text-slate-500">{records.length} data</span>
+              </div>
+              <div className="space-y-3 mb-4">
+                <div role="group" aria-label="Jenis akuisisi" className="grid grid-cols-3 gap-1 rounded-xl bg-slate-100 p-1">
+                  {[['all','All',records.length],['livin',"Livin'",livinReadys.length+livinDrafts.length],['merchant','Merchant',merchantReadys.length+merchantDrafts.length]].map(([key,label,count])=>(
+                    <button key={key} type="button" aria-pressed={recapFilters.tab===key} onClick={()=>changeRecapFilter('tab',key)}
+                      className={'rounded-lg py-2 px-1 text-xs font-semibold transition '+(recapFilters.tab===key?'bg-blue-700 text-white shadow-sm':'text-slate-600 hover:bg-white')}>
+                      {label} ({count})
+                    </button>
+                  ))}
+                </div>
+                <div>
+                  <label htmlFor="recap-search" className="sr-only">Cari data akuisisi</label>
+                  <input id="recap-search" type="search" autoComplete="off" value={recapFilters.query} onChange={e=>changeRecapFilter('query',e.target.value)} placeholder="Cari nama, rekening, ID Outlet..."
+                    className="w-full rounded-xl border border-slate-300 px-3 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-blue-200"/>
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <label className="text-xs font-semibold text-slate-600">Status
+                    <select value={recapFilters.status} onChange={e=>changeRecapFilter('status',e.target.value)} className="mt-1 w-full rounded-lg border border-slate-300 bg-white p-2 text-xs text-slate-800">
+                      <option value="all">Semua status</option><option value="draft">Draf</option><option value="ready">Siap Input</option>
+                    </select>
+                  </label>
+                  <label className="text-xs font-semibold text-slate-600">Tanggal input
+                    <select value={recapFilters.date} onChange={e=>changeRecapFilter('date',e.target.value)} className="mt-1 w-full rounded-lg border border-slate-300 bg-white p-2 text-xs text-slate-800">
+                      <option value="all">Semua tanggal</option><option value="today">Hari ini</option><option value="yesterday">Kemarin</option><option value="range">Rentang tanggal</option>
+                    </select>
+                  </label>
+                  {recapFilters.date==='range'&&<>
+                    <label className="min-w-0 text-xs font-semibold text-slate-600">Dari
+                      <input type="date" value={recapFilters.from} onChange={e=>changeRecapFilter('from',e.target.value)} className="mt-1 min-w-0 w-full rounded-lg border border-slate-300 bg-white p-2 text-xs"/>
+                    </label>
+                    <label className="min-w-0 text-xs font-semibold text-slate-600">Sampai
+                      <input type="date" value={recapFilters.to} onChange={e=>changeRecapFilter('to',e.target.value)} className="mt-1 min-w-0 w-full rounded-lg border border-slate-300 bg-white p-2 text-xs"/>
+                    </label>
+                  </>}
+                  {recapRangeInvalid&&<p className="col-span-2 text-xs text-red-700">Tanggal akhir tidak boleh sebelum tanggal awal.</p>}
+                  {recapFilters.tab==='livin'&&<label className="col-span-2 text-xs font-semibold text-slate-600">Produk Livin'
+                    <select value={recapFilters.product} onChange={e=>changeRecapFilter('product',e.target.value)} className="mt-1 w-full rounded-lg border border-slate-300 bg-white p-2 text-xs text-slate-800">
+                      <option value="all">Semua produk</option>{recapProducts.map(p=><option key={p} value={p}>{p}</option>)}
+                    </select>
+                  </label>}
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs text-slate-500">{filteredRecap.length} hasil ditemukan</span>
+                  <select aria-label="Urutan data" value={recapFilters.sort} onChange={e=>changeRecapFilter('sort',e.target.value)} className="rounded-lg border border-slate-300 bg-white p-2 text-xs">
+                    <option value="new">Terbaru</option><option value="old">Terlama</option><option value="name">Nama A–Z</option>
+                  </select>
+                  <button type="button" onClick={resetRecapFilters} className="text-xs font-semibold text-blue-700">Reset</button>
+                </div>
+                <p className="text-[11px] text-slate-500">Filter hanya mengubah tampilan daftar, bukan cakupan ekspor atau hapus batch.</p>
+              </div>
               <div className="space-y-2.5">
-                {records.map((item) => {
+                {!visibleRecap.length&&<div className="rounded-xl border border-dashed border-slate-300 p-5 text-center text-sm text-slate-500">Tidak ada data yang sesuai filter.</div>}
+                {visibleRecap.map((item,index) => {
                   const isDup = isRecordDuplicate(item);
+                  const showDate=recapFilters.sort!=='name'&&(index===0||recapDay(item.createdAt)!==recapDay(visibleRecap[index-1].createdAt));
                   return (
+                    <React.Fragment key={item.id}>
+                    {showDate&&<div className="flex items-center gap-2 pt-2 text-xs font-semibold text-slate-500">
+                      <span>{recapDateLabel(item.createdAt)}</span><span className="h-px flex-1 bg-slate-200"/>
+                    </div>}
                     <div
-                      key={item.id}
                       className={`p-3.5 rounded-xl border flex items-center justify-between gap-2 ${
                         isDup ? 'border-red-300 bg-red-50/40' : 'border-slate-200 bg-white'
                       }`}
@@ -1880,9 +1950,10 @@ export default function App() {
                         </div>
                         <div className="text-xs font-mono text-slate-500 mt-1 truncate">
                           {item.type === 'livin'
-                            ? `${item.accountNumber || 'No Rek kosong'} • ${item.productName || 'Tabungan Now'}`
-                            : `${item.outletId || item.merchantId || 'ID Outlet / MID kosong'} • ${item.idType || 'NPWP'}: ${item.nik || '-'}`}
+                            ? `${maskRecap(item.accountNumber) || 'No Rek kosong'} • ${item.productName || 'Tabungan Now'}`
+                            : `${maskRecap(item.outletId || item.merchantId) || 'ID Outlet / MID kosong'}${item.nik ? ' • '+(item.idType||'Identitas')+': '+maskRecap(item.nik) : ''}`}
                         </div>
+                        <div className="mt-1 text-[11px] text-slate-500">Input: {recapDateLabel(item.createdAt)} · {recapTime(item.createdAt)}</div>
                       </div>
 
                       <div className="flex items-center gap-1 shrink-0">
@@ -1902,8 +1973,10 @@ export default function App() {
                         </button>
                       </div>
                     </div>
+                    </React.Fragment>
                   );
                 })}
+                {visibleRecap.length<filteredRecap.length&&<button type="button" onClick={()=>setRecapLimit(n=>n+20)} className="w-full rounded-xl border border-slate-300 bg-white py-3 text-sm font-semibold text-blue-700">Muat lebih banyak ({visibleRecap.length}/{filteredRecap.length})</button>}
               </div>
             </div>
           )}
