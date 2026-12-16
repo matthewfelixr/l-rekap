@@ -20,16 +20,23 @@ const clean=s=>String(s||'').normalize('NFC').replace(/\s+/g,' ').trim();
 const strip=s=>clean(s).replace(/^[\s:;=@©®?•|✓✔]+|[\s:;©®?•|✓✔]+$/g,'');
 // Repair only the OCR label, never its value. Accept common glyph/spacing errors.
 const labelText=s=>s.replace(/^[\s_|'’"\\»]+/,'')
-  .replace(/^(?:[jlt]enis|jenis)\s*usaha/i,'Jenis Usaha')
+  .replace(/^[jflti]enis\s*usaha/i,'Jenis Usaha')
   .replace(/^nomor\s*re[kx]ening/i,'Nomor Rekening')
   .replace(/^nomor\s*(?:handphone|tandphone|hand\s+phone)/i,'Nomor Handphone')
-  .replace(/^emai[l/!|]\s*[/]?\s*outlet/i,'Email Outlet')
-  .replace(/^i[dD]\s*outlet/i,'ID Outlet');
+  .replace(/^emai[lj/!|]\s*[/]?\s*out[l i]et/i,'Email Outlet')
+  .replace(/^alamat\s*out[l i]et/i,'Alamat Outlet')
+  .replace(/^nomor handphone\s+(?:gutiet|outiet)/i,'Nomor Handphone Outlet')
+  .replace(/^(?:id|[d0])\s+outlet\b/i,'ID Outlet');
 const identify=s=>labels.find(([,rx])=>rx.test(labelText(s)));
 const stop=s=>identify(s)||/^[<€‹©®@\s]*?(?:profil\s+outlet|info\s+outlet|nama\s+resmi|pastikan\s+data)\b/i.test(s);
 const badge=s=>{const m=strip(s).match(/^(sudah\s+terverifikasi|belum\s+terverifikasi|terverifikasi)$/i);return m?m[1]:'';};
 function candidate(field,value){
-  const s=strip(value).replace(/^[\s_|'’"\\]+/,'').replace(/\s+[—–_|'’"©®@?]+$/,'').trim();
+  let s=strip(value).replace(/^[\s_|'’"\\]+/,'').replace(/\s+[—–_|'’"©®@?]+$/,'').trim();
+  // Detached copy/edit icon artifacts may follow a complete value.
+  // Never modify characters within the actual identifier, email or phone.
+  if(['mid','outletId','settlementAccount','outletPhone','outletEmail'].includes(field)){
+    s=s.replace(/\s+(?:[iIl1][oOIlL\]]|[iIl]|[oO][fF]|[gG][zZ]?|[aA][jJ]|[iI]n|[iI]f|[zZ]e|[oO]>)(?:\s*[|©®@])?$/,'').trim();
+  }
   if(!s||stop(s)||s.length>200||/[.…]{2,}$/.test(s))return '';
   if(field==='mid')return /^E\d{12}$/i.test(s.replace(/\s/g,''))?s.replace(/\s/g,'').toUpperCase():'';
   if(field==='outletId')return /^(?=.{5,32}$)(?=.*\d)[A-Z0-9][A-Z0-9_-]*$/i.test(s)?s.toUpperCase():'';
@@ -59,14 +66,16 @@ export function parseMerchantProfile(input){
     let j=i,raw=strip(rest);
     // Email badge shares the label line in the newer profile layout.
     if(key==='outletEmail'){
-      const status=raw.match(/\b(sudah|belum)\s+terverifikasi\b/i);
-      if(status){add('emailStatus',status[0]);raw=raw.replace(status[0],'').trim();}
+      const status=raw.match(/\b(sudah|belum)\s+terveri(?:fikasi|tikasi|tkasi|fitkasi)\b/i);
+      if(status){add('emailStatus',status[1].toLowerCase()==='sudah'?'Sudah Terverifikasi':'Belum Terverifikasi');raw=raw.replace(status[0],'').trim();}
       // No email-like token on label row; nearby badge/icon text is not a value.
       if(!raw.includes('@')||!candidate('outletEmail',raw))raw='';
     }
     // Ignore only recognized icon noise next to a label, not partially read text.
     if(!raw||/^[\s_iI@©®?()|:'"—–.~\-]+$/.test(raw)){
-      j=i+1;raw=rows[j]?.text||'';
+      j=i+1;
+      if(/^[\s_|©®@?()]+$/.test(rows[j]?.text||''))j++;
+      raw=rows[j]?.text||'';
       if(!raw||stop(raw)||rows[j]?.clipped){incomplete.add(key);continue;}
     }
     if(row.clipped||rows[j]?.clipped){incomplete.add(key);continue;}
@@ -107,7 +116,7 @@ export function mergeMerchantPasses(passes){
   for(const [key] of labels){
     const values=passes.map(p=>p.fields?.[key]).filter(Boolean);
     const unique=[...new Map(values.map(v=>[v.toUpperCase(),v])).values()];
-    if(unique.length>1||passes.some(p=>p.conflicts?.includes(key))){conflicts.add(key);continue;}
+    if(unique.length>1||passes.some(p=>p.conflicts?.includes(key))){conflicts.add(key);if(unique.length)candidates[key]=unique.join(' / ');continue;}
     if(unique.length===1){
       const ambiguousEmail=key==='outletEmail'&&/(?:[oOiIlL]\d|\d[oOiIlL])/.test(unique[0].split('@')[0]);
       if((critical.has(key)&&values.length<2)||ambiguousEmail){incomplete.add(key);candidates[key]=unique[0];}
@@ -120,7 +129,7 @@ export function mergeMerchantPasses(passes){
       if(a!==b&&fields[a]&&fields[b]&&fields[a]===fields[b]){conflicts.add(a);conflicts.add(b);}
     }
   }
-  for(const key of conflicts){delete fields[key];delete candidates[key];}
+  for(const key of conflicts){delete fields[key];}
   return {fields,conflicts:[...conflicts],incomplete:[...incomplete],candidates};
 }
 // Find the largest light, low-saturation component (phone screen).
