@@ -177,6 +177,7 @@ export default function App() {
     return ()=>clearInterval(timer);
   },[isScanningKtp]);
   const [ktpScanStatus, setKtpScanStatus] = useState(null);
+  const [ktpSuggestions,setKtpSuggestions]=useState({});
   const [scanProgress, setScanProgress] = useState(0);
   const [isExporting, setIsExporting] = useState(false);
 
@@ -246,6 +247,19 @@ export default function App() {
   }
 
   // Keep uncertain OCR candidates local and editable; never auto-commit a guess.
+  function renderKtpSuggestions(field,value,setter) {
+    const options=ktpSuggestions[field]||[];
+    if(idType!=='KTP'||!photoKtp||!options.length)return null;
+    return <div className="mt-1.5 space-y-1 text-xs text-amber-900">
+      <p>Cocokkan dengan foto KTP, lalu pilih atau koreksi manual.</p>
+      {options.map((option,i)=><button type="button" key={i} disabled={isScanningKtp}
+        aria-pressed={value===option} onClick={()=>setter(option)}
+        className={'block w-full text-left rounded-md border px-2 py-2 break-words '+(value===option?'border-amber-600 bg-amber-100':'border-amber-200 bg-white')}>
+        {field==='birthDate'?formatDisplayDate(option):option}
+      </button>)}
+    </div>;
+  }
+
   function merchantCandidateOptions(key) {
     const review = merchantScan?.reviewOptions?.[key];
     const raw = merchantScan?.candidates?.[key];
@@ -274,6 +288,7 @@ export default function App() {
   }
 
   function resetForm(targetType = 'livin') {
+    setKtpSuggestions({});
     merchantScanToken.current++;
     merchantBusy.current=false;
     setMerchantScan(null);
@@ -284,7 +299,7 @@ export default function App() {
     setPhoto1(null);
     setPhoto2(null);
     setPhotoKtp(null);
-    setIdType(targetType === 'livin' ? 'KTP' : 'NPWP');
+    setIdType(targetType === 'livin' ? 'KTP' : '');
     setNik('');
     setCustomerName('');
     setPhone('');
@@ -317,6 +332,7 @@ export default function App() {
   }
 
   function openEditDraft(item) {
+    setKtpSuggestions({});
     merchantScanToken.current++;
     merchantBusy.current=false;
     setMerchantScan(null);
@@ -329,7 +345,7 @@ export default function App() {
     setPhoto1(item.photo1 || null);
     setPhoto2(item.photo2 || null);
     setPhotoKtp(item.photoKtp || null);
-    setIdType(item.idType || (item.type === 'livin' ? 'KTP' : 'NPWP'));
+    setIdType(item.type === 'livin' ? (item.idType||'KTP') : (item.nik ? (item.idType||'') : ''));
     setNik(item.nik || '');
     setCustomerName(item.customerName || '');
     setPhone(item.phone || '');
@@ -384,6 +400,7 @@ export default function App() {
 
     if (slot === 'ktp') {
       if (ktpScanBusy.current) return;
+      setKtpSuggestions({});
       const token = ++ktpScanToken.current;
       ktpScanBusy.current = true;
       setKtpProgress({percent:0,stage:'Mempersiapkan foto'});
@@ -400,6 +417,7 @@ export default function App() {
         ]);
         if (token !== ktpScanToken.current) return;
         setPhotoKtp(compressed);
+        setKtpSuggestions(ktpResult?.suggestions||{});
         const detectedNik = /^\d{16}$/.test(ktpResult?.nik || '') ? ktpResult.nik : '';
         // Candidate only: the existing ready validation still blocks invalid NIK.
         // Do not mix a new KTP with the previous customer's identity fields.
@@ -555,6 +573,12 @@ export default function App() {
     }
 
     if (type === 'merchant' && status === 'ready') {
+      if ((idType&&!nik.trim())||(!idType&&nik.trim())) {
+        alert('Pilih tipe identitas dan isi nomornya, atau kosongkan keduanya.');return;
+      }
+      if(nik.trim()&&!(idType==='NPWP'?/^\d{15,16}$/.test(nik):idType==='NIB'?/^\d{13}$/.test(nik):idType==='KTP'?isValidIndonesianNIKStructure(nik):false)){
+        alert('Nomor identitas tidak sesuai tipe yang dipilih. Periksa kembali.');return;
+      }
       if (settlementAccountNumber && !/^\d{13}$/.test(settlementAccountNumber)) {
         alert('Nomor rekening penampungan harus 13 digit. Periksa foto atau kosongkan jika belum tersedia.');
         return;
@@ -940,6 +964,7 @@ export default function App() {
                     onChange={(e) => {
                       setIdType(e.target.value);
                       setPhotoKtp(null);
+                      setKtpSuggestions({});
                       if (nikAutoFilled) { setGender(''); setBirthDate(''); }
                       setNik('');
                       setNikAutoFilled(false);
@@ -974,6 +999,7 @@ export default function App() {
                     placeholder={idType === 'KTP' ? 'Ketik 16 digit / Scan KTP' : 'Contoh: C1234567'}
                     className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 font-mono text-sm font-semibold uppercase text-slate-900 focus:outline-none focus:border-blue-600"
                   />
+                  {renderKtpSuggestions('nik',nik,handleLivinIdInput)}
                 </div>
               </div>
 
@@ -1017,6 +1043,7 @@ export default function App() {
                         disabled={isScanningKtp}
                         onClick={() => {
                           setPhotoKtp(null);
+                          setKtpSuggestions({});
                           setKtpScanStatus(null);
                         }}
                         className="absolute bottom-2 right-2 p-1.5 bg-white/95 rounded-lg shadow border border-slate-200 text-slate-700 hover:text-red-600"
@@ -1101,6 +1128,7 @@ export default function App() {
                 placeholder={idType === 'KTP' ? 'Sesuai KTP' : 'Sesuai Paspor'}
                 className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm font-semibold uppercase text-slate-900 focus:outline-none focus:border-blue-600"
               />
+                  {renderKtpSuggestions('customerName',customerName,setCustomerName)}
             </div>
 
             {/* No HP* */}
@@ -1264,6 +1292,7 @@ export default function App() {
                       <option value="Laki-laki">Laki-laki</option>
                       <option value="Perempuan">Perempuan</option>
                     </select>
+                  {renderKtpSuggestions('gender',gender,v=>{setGender(v);setNikAutoFilled(false);})}
                   </div>
 
                   <div>
@@ -1277,6 +1306,7 @@ export default function App() {
                       onChange={(e) => setBirthDate(e.target.value)}
                       className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-semibold text-slate-800"
                     />
+                  {renderKtpSuggestions('birthDate',birthDate,v=>{setBirthDate(v);setNikAutoFilled(false);})}
                   </div>
                 </div>
 
@@ -1292,6 +1322,7 @@ export default function App() {
                     placeholder="Contoh: JAKARTA"
                     className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-semibold uppercase text-slate-800"
                   />
+                  {renderKtpSuggestions('birthPlace',birthPlace,setBirthPlace)}
                 </div>
 
                 <div>
@@ -1319,6 +1350,7 @@ export default function App() {
                     placeholder="Alamat domisili / sesuai identitas"
                     className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-medium uppercase text-slate-800"
                   />
+                  {renderKtpSuggestions('address',address,setAddress)}
                 </div>
 
                 <div>
@@ -1333,6 +1365,7 @@ export default function App() {
                     placeholder="Contoh: Karyawan Swasta / Pelajar / Wiraswasta"
                     className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-medium uppercase text-slate-800"
                   />
+                  {renderKtpSuggestions('occupation',occupation,setOccupation)}
                 </div>
               </div>
             )}
@@ -1508,11 +1541,29 @@ export default function App() {
 
           {/* Merchant-only flat profile form */}
           <div className="space-y-3 mb-5">
+            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <label className="block text-xs font-bold mb-1">Tipe Identitas</label>
+                <select value={idType} onChange={e=>{setIdType(e.target.value);setNik('');}} className="w-full rounded-xl border border-slate-300 px-3 py-2.5 text-sm">
+                  <option value="">-- Opsional --</option>
+                  {MERCHANT_ID_TYPES.map(t=><option key={t} value={t}>{t}</option>)}
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-bold mb-1">Nomor {idType==='KTP'?'NIK':idType||'Identitas'}</label>
+                <input type="text" inputMode="numeric" disabled={!idType} maxLength={idType==='NIB'?13:16} value={nik} onChange={e=>setNik(e.target.value.replace(/\D/g,''))} placeholder="Isi manual" className="w-full rounded-xl border border-slate-300 px-3 py-2.5 text-sm disabled:bg-slate-100"/>
+              </div>
+            </div>
+            <div>
+              <label className="block text-xs font-bold mb-1">Tanggal PT Berdiri (Opsional)</label>
+              <input type="date" value={birthDate} onChange={e=>setBirthDate(e.target.value)} className="w-full rounded-xl border border-slate-300 px-3 py-2.5 text-sm"/>
+            </div>
             {[
               ['outletName','Nama Outlet',customerName,setCustomerName,'text'],
               ['outletType','Level Outlet',merchantProfile.type||'',v=>setMerchantField('type',v),'text'],
               ['businessType','Jenis Usaha',occupation,setOccupation,'text'],
               ['settlementAccount','Nomor Rekening',settlementAccountNumber,v=>setSettlementAccountNumber(v.replace(/\D/g,'').slice(0,13)),'tel'],
+              ['accountHolder','Nama Pemilik Rekening',merchantProfile.accountHolder||'',v=>setMerchantField('accountHolder',v),'text'],
               ['outletEmail','Email Outlet',email,setEmail,'email'],
               ['emailStatus','Status Verifikasi Email',merchantProfile.emailStatus||'',v=>setMerchantField('emailStatus',v),'text'],
               ['outletPhone','Nomor Handphone Outlet',phone,setPhone,'tel'],
@@ -1795,23 +1846,19 @@ export default function App() {
                     { label: 'Inisiatif', value: copyItem.initiative },
                   ]
                 : [
-                    { label: 'Tipe Identitas *', value: copyItem.idType || 'NPWP' },
-                    { label: `Nomor ${copyItem.idType || 'NPWP'} *`, value: copyItem.nik },
-                    { label: 'Nama PT / Perusahaan *', value: copyItem.customerName },
-                    { label: 'No HP PIC *', value: copyItem.phone },
-                    { label: 'Tanggal PT Berdiri', value: formatDisplayDate(copyItem.birthDate) },
-                    { label: 'Tempat PT Berdiri', value: copyItem.birthPlace },
-                    { label: 'Email', value: copyItem.email },
-                    { label: 'Alamat', value: copyItem.address },
+                    { label: 'Tipe Identitas', value: copyItem.idType },
+                    { label: 'Nomor Identitas', value: copyItem.nik },
+                    { label: 'Nama Outlet', value: copyItem.customerName },
+                    { label: 'Level Outlet', value: copyItem.outletType },
                     { label: 'Jenis Usaha', value: copyItem.occupation },
-                    { label: 'ID Outlet', value: copyItem.outletId },
-                    { label: 'Nomor Merchant (MID)', value: copyItem.merchantId },
-                    { label: 'Skala Usaha', value: copyItem.businessScale },
-                    { label: 'Kategori Usaha', value: copyItem.businessCategory },
-                    { label: 'Status Registrasi', value: copyItem.registrationStatus },
+                    { label: 'Tanggal PT Berdiri', value: formatDisplayDate(copyItem.birthDate) },
+                    { label: 'Email Outlet', value: copyItem.email },
+                    { label: 'Status Verifikasi Email', value: copyItem.emailVerificationStatus },
+                    { label: 'Nomor Handphone Outlet', value: copyItem.phone },
+                    { label: 'Alamat Outlet', value: copyItem.address },
+                    { label: 'ID Outlet / Merchant ID', value: copyItem.outletId || copyItem.merchantId },
                     { label: 'Nama Pemilik Rekening', value: copyItem.settlementAccountHolder },
-                    { label: 'No. Rekening Penampungan', value: copyItem.settlementAccountNumber },
-                    ...(copyItem.linkedAccountNumber ? [{ label: 'No. Rekening Bundling (data lama)', value: copyItem.linkedAccountNumber }] : []),
+                    { label: 'Nomor Rekening', value: copyItem.settlementAccountNumber },
                   ]
               ).map((field) => (
                 <div
