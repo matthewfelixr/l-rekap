@@ -39,6 +39,7 @@ import {
 } from './db/storage';
 import { extractTextFromImage, isValidIndonesianNIKStructure, cropKtpCardImage } from './utils/ocr';
 import { exportLivinBulkExcel, exportMerchantData } from './utils/exporter';
+import { scanMerchantProfile } from './utils/merchantOCR';
 
 const DEFAULT_PRODUCTS = [
   'Tabungan Simpanan Pelajar',
@@ -160,6 +161,9 @@ export default function App() {
   const [occupation, setOccupation] = useState('');
 
   const [linkedAccount, setLinkedAccount] = useState('');
+  const [merchantScan, setMerchantScan] = useState(null);
+  const merchantScanToken = useRef(0);
+  const merchantBusy = useRef(false);
   const [isScanning, setIsScanning] = useState(false);
   const [isScanningKtp, setIsScanningKtp] = useState(false);
   const [ktpProgress, setKtpProgress] = useState({percent:0,stage:'Mempersiapkan foto'});
@@ -240,6 +244,9 @@ export default function App() {
   }
 
   function resetForm(targetType = 'livin') {
+    merchantScanToken.current++;
+    merchantBusy.current=false;
+    setMerchantScan(null);
     ktpScanToken.current += 1;
     ktpScanBusy.current = false;
     setEditingId(null);
@@ -389,6 +396,35 @@ export default function App() {
       return;
     }
 
+    if (slot === 1 && mode === 'outlet') {
+      if(merchantBusy.current)return;
+      const token=++merchantScanToken.current;
+      merchantBusy.current=true;
+      setMerchantScan(null);
+      setIsScanning(true);
+      setScanProgress(0);
+      try {
+        const compressed=await compressImage(file);
+        if(token!==merchantScanToken.current)return;
+        setPhoto1(compressed);
+        const result=await scanMerchantProfile(file,p=>{
+          if(token===merchantScanToken.current)setScanProgress(p);
+        });
+        if(token!==merchantScanToken.current)return;
+        setMerchantScan(result);
+        const fields=result.fields;
+        if(fields.outletId)setOcrValue(prev=>prev||fields.outletId);
+        if(fields.outletName)setCustomerName(prev=>prev||fields.outletName);
+        if(fields.businessType){setOccupation(prev=>prev||fields.businessType);setShowOptionalFields(true);}
+      } catch {
+        if(token===merchantScanToken.current)setMerchantScan({fields:{},conflicts:[],failed:true});
+      } finally {
+        if(token===merchantScanToken.current){merchantBusy.current=false;setIsScanning(false);}
+        e.target.value='';
+      }
+      return;
+    }
+
     const compressed = await compressImage(file);
     if (slot === 1) {
       setPhoto1(compressed);
@@ -400,8 +436,6 @@ export default function App() {
         if (result.detectedProduct && productList.includes(result.detectedProduct)) {
           setProductName(result.detectedProduct);
         }
-      } else if (mode === 'outlet' && result) {
-        setOcrValue(result);
       }
       setIsScanning(false);
     } else {
@@ -1287,7 +1321,7 @@ export default function App() {
       {view === 'form-merchant' && (
         <div className="p-5 flex-1 pb-24 overflow-y-auto">
           <div className="flex items-center gap-3 mb-4">
-            <button onClick={() => setView('home')} className="p-1.5 -ml-1.5 rounded-lg hover:bg-slate-100">
+            <button onClick={() => {merchantScanToken.current++;merchantBusy.current=false;setIsScanning(false);setMerchantScan(null);setView('home');}} className="p-1.5 -ml-1.5 rounded-lg hover:bg-slate-100">
               <ArrowLeft className="w-6 h-6 text-slate-800" />
             </button>
             <h1 className="text-xl font-bold text-slate-900">Akuisisi Livin' Merchant</h1>
@@ -1309,7 +1343,7 @@ export default function App() {
             <label className="flex items-center justify-between text-xs font-bold text-slate-800 mb-1.5">
               <span className="flex items-center gap-1.5">
                 <Store className="w-4 h-4 text-amber-600" />
-                <span>1. Foto Plang / ID Outlet (Auto-OCR)</span>
+                <span>1. Foto Profil Outlet / ID Outlet (Auto-OCR)</span>
               </span>
               {isScanning && (
                 <span className="text-blue-600 flex items-center gap-1 font-medium">
@@ -1337,7 +1371,8 @@ export default function App() {
                 <img src={photo1} alt="ID Outlet" className="w-full h-36 object-cover" />
                 <button
                   type="button"
-                  onClick={() => setPhoto1(null)}
+                  disabled={isScanning}
+                  onClick={() => {setPhoto1(null);setMerchantScan(null);}}
                   className="absolute bottom-2 right-2 p-2 bg-white/95 rounded-lg shadow border border-slate-200 text-slate-700 hover:text-red-600"
                 >
                   <Trash2 className="w-4 h-4" />
@@ -1365,11 +1400,32 @@ export default function App() {
             )}
           </div>
 
+          {merchantScan && (
+            <div className="mb-4 rounded-xl border border-amber-200 bg-amber-50 p-3 space-y-2 text-xs">
+              <div className="font-bold text-slate-800">Hasil OCR Profil Outlet — cocokkan dengan foto</div>
+              {merchantScan.failed ? <p>OCR gagal. Coba foto ulang atau isi manual.</p> : !Object.keys(merchantScan.fields).length ? <p>Belum ada field yang terbaca konsisten. Isi manual atau foto ulang.</p> : (
+                <>
+                  {Object.entries({outletName:'Nama Outlet',businessType:'Jenis Usaha',scale:'Skala Usaha',category:'Kategori Usaha',status:'Status Registrasi',outletId:'ID Outlet',mid:'Nomor Merchant (MID)',settlementAccount:'Rekening Penampungan',accountHolder:'Nama Pemilik Rekening'}).filter(([key])=>merchantScan.fields[key]).map(([key,label])=>(
+                    <div key={key} className="flex justify-between gap-2"><span className="text-slate-600">{label}</span><b className="text-right break-all">{merchantScan.fields[key]}</b></div>
+                  ))}
+                  {merchantScan.fields.mid && <button type="button" disabled={isScanning} className="w-full border border-amber-300 bg-white rounded-lg p-2 font-semibold" onClick={()=>{
+                    if(window.confirm('Pastikan sistem tujuan memang menerima MID sebagai ID Outlet. Gunakan MID ini?'))setOcrValue(merchantScan.fields.mid);
+                  }}>Gunakan MID sebagai ID Outlet</button>}
+                  {merchantScan.fields.settlementAccount && <button type="button" disabled={isScanning} className="w-full border border-amber-300 bg-white rounded-lg p-2 font-semibold" onClick={()=>{
+                    if(window.confirm('Pastikan rekening penampungan ini sama dengan rekening bundling. Gunakan rekening ini?'))setLinkedAccount(merchantScan.fields.settlementAccount);
+                  }}>Gunakan sebagai rekening bundling</button>}
+                  <p className="text-slate-600">Nama outlet belum tentu nama badan hukum. Verifikasi seluruh nilai sebelum konfirmasi. NPWP/NIB/NIK dan nomor HP PIC tetap diisi manual.</p>
+                </>
+              )}
+              {!!merchantScan.conflicts.length && <p className="text-amber-800">Ada hasil pembacaan berbeda; field yang konflik tidak diisi otomatis.</p>}
+            </div>
+          )}
+
           {/* FOTO 2: QRIS */}
           <div className="mb-5">
             <label className="flex items-center gap-1.5 text-xs font-bold text-slate-800 mb-1.5">
               <QrCode className="w-4 h-4 text-slate-600" />
-              <span>2. Foto Barcode / Standee QRIS</span>
+              <span>2. Foto QRIS / Standee</span>
             </label>
             <input
               ref={cameraInput2Ref}
@@ -1433,7 +1489,7 @@ export default function App() {
                   type="text"
                   value={ocrValue}
                   onChange={(e) => setOcrValue(e.target.value)}
-                  placeholder="Contoh: OUT-SIM-204"
+                  placeholder="Masukkan ID Outlet yang telah diverifikasi"
                   className="w-full px-3.5 py-2.5 pr-9 rounded-xl border border-amber-300 bg-amber-50/30 font-mono text-sm font-bold uppercase text-slate-900 focus:outline-none focus:border-amber-600"
                 />
                 <Pencil className="w-4 h-4 text-slate-400 absolute right-3 top-3 pointer-events-none" />
@@ -1609,12 +1665,14 @@ export default function App() {
 
           <div className="space-y-2.5">
             <button
+              disabled={isScanning}
               onClick={() => handleSave('merchant', 'ready', false)}
               className="w-full py-3.5 rounded-xl bg-blue-700 hover:bg-blue-800 text-white font-semibold text-base shadow-sm transition"
             >
               Konfirmasi (Siap Input)
             </button>
             <button
+              disabled={isScanning}
               onClick={() => handleSave('merchant', 'draft', false)}
               className="w-full py-2.5 text-blue-700 font-semibold text-sm hover:bg-blue-50 rounded-xl transition"
             >
