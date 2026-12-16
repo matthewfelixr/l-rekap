@@ -263,6 +263,64 @@ export default function App() {
     return <span className={'ml-2 text-[10px] font-medium '+(filled?'text-emerald-700':required?'text-red-600':'text-slate-500')}>{filled?'✓ Terisi':required?'Belum diisi':'Kosong'}</span>;
   }
 
+  // Merchant presentation only: reflect existing save rules without adding restrictions.
+  function merchantFieldState(value,required=false,invalid=false){
+    if(invalid)return 'invalid';
+    if(!String(value??'').trim())return required?'required':'empty';
+    return 'filled';
+  }
+
+  function merchantInputStyle(value,required=false,invalid=false){
+    const state=merchantFieldState(value,required,invalid);
+    return 'w-full rounded-xl border px-3 py-2.5 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-200 disabled:opacity-60 '+({
+      invalid:'border-red-400 bg-red-50/70',
+      required:'border-red-400 bg-red-50/70',
+      empty:'border-amber-400 bg-amber-50/60',
+      filled:'border-emerald-400 bg-emerald-50/40'
+    }[state]);
+  }
+
+  function merchantFieldStatus(value,required=false,invalid=false){
+    const state=merchantFieldState(value,required,invalid);
+    return <span className={'ml-2 inline-flex items-center gap-1 text-[10px] font-medium '+(state==='filled'?'text-emerald-700':state==='empty'?'text-amber-800':'text-red-700')}>
+      {state==='filled'?<><CheckCircle2 className="w-3 h-3"/> Terisi</>:state==='invalid'?'Periksa format':state==='required'?'Wajib diisi':'Opsional · belum diisi'}
+    </span>;
+  }
+
+  const merchantIdentityInvalid=Boolean(nik.trim())&&!(idType==='NPWP'?/^\d{15,16}$/.test(nik):idType==='NIB'?/^\d{13}$/.test(nik):idType==='KTP'?isValidIndonesianNIKStructure(nik):false);
+  const merchantAccountInvalid=Boolean(settlementAccountNumber)&&!/^\d{13}$/.test(settlementAccountNumber);
+  const merchantFieldsForProgress=[
+    ['Tipe Identitas',idType,Boolean(nik.trim())],
+    ['Nomor Identitas',nik,Boolean(idType),merchantIdentityInvalid],
+    ['Tanggal PT Berdiri',birthDate],
+    ['Nama Outlet',customerName],
+    ['Level Outlet',merchantProfile.type],
+    ['Jenis Usaha',occupation],
+    ['Nomor Rekening',settlementAccountNumber,false,merchantAccountInvalid],
+    ['Nama Pemilik Rekening',merchantProfile.accountHolder],
+    ['Email Outlet',email],
+    ['Status Verifikasi Email',merchantProfile.emailStatus],
+    ['Nomor Handphone Outlet',phone],
+    ['Alamat Outlet',address],
+    ['ID Outlet / Merchant ID',ocrValue||merchantProfile.mid,true]
+  ];
+
+  function renderMerchantCompleteness(){
+    const rows=merchantFieldsForProgress.map(([label,value,required,invalid])=>({label,state:merchantFieldState(value,required,invalid)}));
+    const filled=rows.filter(r=>r.state==='filled').length;
+    const blocking=rows.filter(r=>['required','invalid'].includes(r.state));
+    const optional=rows.filter(r=>r.state==='empty');
+    return <div className="mb-4 rounded-xl border border-slate-200 bg-slate-50 p-3 space-y-2 text-xs">
+      <div className="flex justify-between items-center font-bold text-slate-800"><span>Kelengkapan data Merchant</span><span>{filled}/{rows.length}</span></div>
+      <div role="progressbar" aria-label="Kelengkapan data Merchant" aria-valuemin={0} aria-valuemax={rows.length} aria-valuenow={filled} className="h-2 rounded-full bg-slate-200 overflow-hidden">
+        <div className="h-full rounded-full bg-emerald-600 transition-all" style={{width:(filled/rows.length*100)+'%'}}/>
+      </div>
+      {blocking.length>0?<p className="text-red-700"><b>Perlu dilengkapi / diperbaiki:</b> {blocking.map(r=>r.label).join(', ')}.</p>:<p className="text-emerald-700 flex items-center gap-1"><CheckCircle2 className="w-4 h-4"/> Field wajib dan format yang diperiksa sudah sesuai.</p>}
+      {optional.length>0&&<p className="text-amber-800"><b>{optional.length} field opsional belum diisi:</b> {optional.map(r=>r.label).join(', ')}. Boleh dikosongkan jika tidak tersedia.</p>}
+      <p className="text-slate-500">Indikator terisi bukan verifikasi data. Cocokkan hasil OCR dengan foto asli.</p>
+    </div>;
+  }
+
   function renderKtpSuggestions(field,value,setter) {
     const options=ktpSuggestions[field]||[];
     if(idType!=='KTP'||!photoKtp||!options.length)return null;
@@ -1579,23 +1637,23 @@ export default function App() {
           <div className="space-y-3 mb-5">
             <div className="grid grid-cols-2 gap-2">
               <div>
-                <label className="block text-xs font-bold mb-1">Tipe Identitas</label>
-                <select value={idType} onChange={e=>{setIdType(e.target.value);setNik('');}} className="w-full rounded-xl border border-slate-300 px-3 py-2.5 text-sm">
+                <label className="block text-xs font-bold mb-1">Tipe Identitas{nik.trim()&&<span className="text-red-600"> *</span>}{merchantFieldStatus(idType,Boolean(nik.trim()))}</label>
+                <select value={idType} onChange={e=>{setIdType(e.target.value);setNik('');}} className={merchantInputStyle(idType,Boolean(nik.trim()))}>
                   <option value="">-- Opsional --</option>
                   {MERCHANT_ID_TYPES.map(t=><option key={t} value={t}>{t}</option>)}
                 </select>
               </div>
               <div>
-                <label className="block text-xs font-bold mb-1">Nomor {idType==='KTP'?'NIK':idType||'Identitas'}</label>
-                <input type="text" inputMode="numeric" disabled={!idType} maxLength={idType==='NIB'?13:16} value={nik} onChange={e=>setNik(e.target.value.replace(/\D/g,''))} placeholder="Isi manual" className="w-full rounded-xl border border-slate-300 px-3 py-2.5 text-sm disabled:bg-slate-100"/>
+                <label className="block text-xs font-bold mb-1">Nomor {idType==='KTP'?'NIK':idType||'Identitas'}{idType&&<span className="text-red-600"> *</span>}{merchantFieldStatus(nik,Boolean(idType),merchantIdentityInvalid)}</label>
+                <input type="text" inputMode="numeric" disabled={!idType} maxLength={idType==='NIB'?13:16} value={nik} onChange={e=>setNik(e.target.value.replace(/\D/g,''))} placeholder={idType?"Isi manual":"Pilih tipe dahulu"} aria-invalid={merchantIdentityInvalid} className={merchantInputStyle(nik,Boolean(idType),merchantIdentityInvalid)}/>
                 {idType&&<p className={'mt-1 text-[11px] '+((idType==='NPWP'?[15,16].includes(nik.length):idType==='NIB'?nik.length===13:nik.length===16&&isValidIndonesianNIKStructure(nik))?'text-emerald-700':'text-amber-700')}>
                   {nik.length}/{idType==='NPWP'?'15–16':idType==='NIB'?13:16} digit · {idType==='KTP'?'NIK dengan struktur valid':idType==='NPWP'?'15 atau 16 digit':'13 digit'}
                 </p>}
               </div>
             </div>
             <div>
-              <label className="block text-xs font-bold mb-1">Tanggal PT Berdiri (Opsional)</label>
-              <input type="date" value={birthDate} onChange={e=>setBirthDate(e.target.value)} className="w-full rounded-xl border border-slate-300 px-3 py-2.5 text-sm"/>
+              <label className="block text-xs font-bold mb-1">Tanggal PT Berdiri{merchantFieldStatus(birthDate)}</label>
+              <input type="date" value={birthDate} onChange={e=>setBirthDate(e.target.value)} className={merchantInputStyle(birthDate)}/>
             </div>
             {[
               ['outletName','Nama Outlet',customerName,setCustomerName,'text'],
@@ -1609,19 +1667,20 @@ export default function App() {
               ['outletAddress','Alamat Outlet',address,setAddress,'textarea']
             ].map(([field,label,value,setter,type])=>(
               <div key={label}>
-                <label className="block text-xs font-bold text-slate-800 mb-1">{label}{fieldStatus(value)}</label>
-                {type==='textarea'?<textarea rows={3} value={value} onChange={e=>setter(e.target.value)} placeholder={label} className="w-full px-3 py-2.5 rounded-xl border border-slate-300 text-sm" />:
-                <input type={type} value={value} onChange={e=>setter(e.target.value)} placeholder={label} className="w-full px-3 py-2.5 rounded-xl border border-slate-300 text-sm" />}
+                <label className="block text-xs font-bold text-slate-800 mb-1">{label}{merchantFieldStatus(value,false,field==='settlementAccount'&&merchantAccountInvalid)}</label>
+                {type==='textarea'?<textarea rows={3} value={value} onChange={e=>setter(e.target.value)} placeholder={label} aria-invalid={field==='settlementAccount'&&merchantAccountInvalid} className={merchantInputStyle(value,false,field==='settlementAccount'&&merchantAccountInvalid)} />:
+                <input type={type} value={value} onChange={e=>setter(e.target.value)} placeholder={label} aria-invalid={field==='settlementAccount'&&merchantAccountInvalid} className={merchantInputStyle(value,false,field==='settlementAccount'&&merchantAccountInvalid)} />}
+                {field==='settlementAccount'&&merchantAccountInvalid&&<p className="mt-1 text-xs text-red-700">Nomor rekening harus 13 digit.</p>}
                 {renderMerchantCandidates([field],value,setter)}
               </div>
             ))}
             <div>
-              <label className="block text-xs font-bold text-slate-800 mb-1">ID Outlet / Merchant ID <span className="text-red-600">*</span>{fieldStatus(ocrValue||merchantProfile.mid,true)}</label>
+              <label className="block text-xs font-bold text-slate-800 mb-1">ID Outlet / Merchant ID <span className="text-red-600">*</span>{merchantFieldStatus(ocrValue||merchantProfile.mid,true)}</label>
               <input type="text" value={ocrValue||merchantProfile.mid||''} onChange={e=>{
                 const v=e.target.value.toUpperCase();
                 if(!ocrValue&&merchantProfile.mid){setMerchantField('mid',v);}
                 else setOcrValue(v);
-              }} placeholder="ID Outlet atau MID" className="w-full px-3 py-2.5 rounded-xl border border-amber-300 bg-amber-50/30 font-mono text-sm font-bold" />
+              }} placeholder="ID Outlet atau MID" className={merchantInputStyle(ocrValue||merchantProfile.mid,true)+' font-mono font-bold'} />
               {renderMerchantCandidates(ocrValue?['outletId']:merchantProfile.mid?['mid']:['outletId','mid'],ocrValue||merchantProfile.mid||'',(value,key)=>{
                 if(key==='mid')setMerchantField('mid',value.toUpperCase());
                 else setOcrValue(value.toUpperCase());
@@ -1629,6 +1688,7 @@ export default function App() {
             </div>
           </div>
 
+          {renderMerchantCompleteness()}
           <div className="space-y-2.5">
             <button
               disabled={isScanning}
