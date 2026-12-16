@@ -124,7 +124,8 @@ export async function exportMerchantData(records, salesName = 'Sales', withProof
     'Email': r.email || '',
     'Alamat': r.address || '',
     'Jenis Usaha': r.occupation || '',
-    'No Rekening Bundling': r.linkedAccountNumber || '',
+    'No Rekening Penampungan': r.settlementAccountNumber || '',
+    'No Rekening Bundling (data lama)': r.linkedAccountNumber || '',
   }));
 
   const worksheet = XLSX.utils.json_to_sheet(rows);
