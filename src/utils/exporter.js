@@ -115,6 +115,7 @@ export async function exportMerchantData(records, salesName = 'Sales', withProof
     'No': idx + 1,
     'Sales': salesName,
     'ID Outlet': r.outletId || '',
+    'Nomor Merchant (MID)': r.merchantId || '',
     'Tipe Identitas': r.idType || 'NPWP',
     'Nomor Identitas (NPWP/NIB)': r.nik || '',
     'Nama PT / Perusahaan': r.customerName || '',
@@ -124,6 +125,10 @@ export async function exportMerchantData(records, salesName = 'Sales', withProof
     'Email': r.email || '',
     'Alamat': r.address || '',
     'Jenis Usaha': r.occupation || '',
+    'Skala Usaha': r.businessScale || '',
+    'Kategori Usaha': r.businessCategory || '',
+    'Status Registrasi': r.registrationStatus || '',
+    'Nama Pemilik Rekening': r.settlementAccountHolder || '',
     'No Rekening Penampungan': r.settlementAccountNumber || '',
     'No Rekening Bundling (data lama)': r.linkedAccountNumber || '',
   }));
@@ -149,7 +154,7 @@ export async function exportMerchantData(records, salesName = 'Sales', withProof
   const imgFolder = zip.folder('Bukti_Foto_Merchant');
   records.forEach((r, idx) => {
     const safeName = (r.customerName || r.outletId || `Merchant_${idx + 1}`).replace(/[^A-Za-z0-9_-]/g, '_');
-    const prefix = `${String(idx + 1).padStart(2, '0')}_${r.outletId || 'Outlet'}_${safeName}`;
+    const prefix = `${String(idx + 1).padStart(2, '0')}_${r.outletId || r.merchantId || 'Outlet'}_${safeName}`;
     if (r.photo1) {
       imgFolder.file(`${prefix}_1_Outlet.jpg`, dataUrlToBlob(r.photo1));
     }
