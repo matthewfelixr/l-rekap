@@ -147,3 +147,24 @@ export async function scanMerchantProfile(file,onProgress=()=>{}){
     onProgress(100);return result;
   }finally{if(worker)await worker.terminate().catch(()=>{});}
 }
+
+// Display-only screen crop. Original proof and OCR input remain unchanged.
+export async function merchantScreenPreview(source){
+  const img=await new Promise((resolve,reject)=>{
+    const i=new Image();i.onload=()=>resolve(i);i.onerror=reject;i.src=source;
+  });
+  const scale=Math.min(1,640/Math.max(img.width,img.height));
+  const thumb=canvas(img.width*scale,img.height*scale),ctx=thumb.getContext('2d');
+  ctx.drawImage(img,0,0,thumb.width,thumb.height);
+  const b=screenGeometry(ctx.getImageData(0,0,thumb.width,thumb.height).data,thumb.width,thumb.height);
+  if(!b)return null;
+  const bw=b.right-b.left,bh=b.bottom-b.top;
+  if(bh/bw<1.3||bh/bw>3.4||b.count/(bw*bh)<.55||b.count/(thumb.width*thumb.height)<.22)return null;
+  const factor=img.width/thumb.width,pad=Math.max(8,bw*.055);
+  const w=(bw+2*pad)*factor,h=(bh+2*pad)*factor;
+  const out=Math.min(1,1400/Math.max(w,h)),c=canvas(w*out,h*out),g=c.getContext('2d');
+  g.fillStyle='#fff';g.fillRect(0,0,c.width,c.height);
+  g.scale(out,out);g.translate((-b.left+pad)*factor,(-b.top+pad)*factor);
+  g.rotate(b.angle);g.translate(-b.cx*factor,-b.cy*factor);g.drawImage(img,0,0);
+  return c.toDataURL('image/jpeg',.9);
+}
