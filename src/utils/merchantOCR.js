@@ -23,7 +23,7 @@ function views(img){
   original.getContext('2d').drawImage(img,0,0,original.width,original.height);
   if(!box||Math.abs(box.angle)<.04)return [original];
   const factor=Math.min(img.width/thumb.width,img.height/thumb.height);
-  const pad=10, w=(box.right-box.left+2*pad)*factor,h=(box.bottom-box.top+2*pad)*factor;
+  const pad=18, w=(box.right-box.left+2*pad)*factor,h=(box.bottom-box.top+2*pad)*factor;
   const outputScale=Math.min(1,2000/Math.max(w,h));
   const corrected=canvas(w*outputScale,h*outputScale),c=corrected.getContext('2d');
   c.fillStyle='white';c.fillRect(0,0,corrected.width,corrected.height);
@@ -55,9 +55,12 @@ export async function scanMerchantProfile(file,onProgress=()=>{}){
       for(const psm of ['6','11']){
         await worker.setParameters({tessedit_pageseg_mode:psm,tessedit_char_whitelist:''});
         const {data}=await worker.recognize(image);
-        passes.push(parseMerchantProfile(data.text));
+        const lines=(data.lines||[]).map(l=>({text:l.text,clipped:!!l.bbox&&(l.bbox.y0<=2||l.bbox.y1>=image.height-2||l.bbox.x0<=2||l.bbox.x1>=image.width-2)}));
+        passes.push(parseMerchantProfile(lines.length?lines:data.text));
         const result=mergeMerchantPasses(passes);
-        if(result.fields.mid&&result.fields.outletName&&result.fields.businessType&&result.fields.settlementAccount&&!result.conflicts.length&&passes.length>=2){onProgress(100);return result;}
+        const completeOld=result.fields.mid&&result.fields.outletName&&result.fields.businessType&&result.fields.settlementAccount;
+        const completeNew=result.fields.outletId&&result.fields.outletName&&result.fields.outletEmail&&result.fields.outletPhone&&result.fields.settlementAccount;
+        if((completeOld||completeNew)&&!result.conflicts.length&&passes.length>=2){onProgress(100);return result;}
         onProgress(40+index*30);
       }
     }
