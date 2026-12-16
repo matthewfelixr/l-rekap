@@ -1,4 +1,5 @@
 import {createWorker} from 'tesseract.js';
+import {normalizeRecoveryText,mergeMerchantRecovery} from './merchantRecovery.js';
 import {OCR_ASSET_VERSION,OCR_CACHE_PATH} from './ocrVersion.js';
 import {parseMerchantProfile,mergeMerchantPasses,screenGeometry,isOutletIdLabel,parseOutletIdRow,safeMerchantDiagnostic} from './merchantProfile.js';
 
@@ -37,8 +38,8 @@ function views(img){
 
 // Merchant-only local background normalization. Preserve faint gray labels
 // while reducing colored screen glare; no new dependency or network request.
-function contrastView(image,margin,gain,radius){
-  const crop=Math.round(image.width*margin), w0=image.width-2*crop;
+function contrastView(image,margin,gain,radius,rightMargin=margin){
+  const crop=Math.round(image.width*margin), w0=image.width-crop-Math.round(image.width*rightMargin);
   const scale=Math.min(2,1800/Math.max(w0,image.height));
   const c=canvas(w0*scale,image.height*scale),ctx=c.getContext('2d',{willReadFrequently:true});
   ctx.imageSmoothingQuality='high';
@@ -125,8 +126,20 @@ export async function scanMerchantProfile(file,onProgress=()=>{}){
         if(mergeMerchantPasses(passes).fields.outletId)break;
       }
     }
-    console.info('[L-Rekap Merchant OCR] passes:',passes.length,'fields:',Object.keys(mergeMerchantPasses(passes).fields).length);
-    const result=mergeMerchantPasses(passes);
+    const base=mergeMerchantPasses(passes), cleanPasses=[];
+    if(['settlementAccount','outletPhone','outletEmail','outletAddress'].some(k=>!base.fields[k])){
+      await worker.setParameters({tessedit_pageseg_mode:'6',tessedit_char_whitelist:''});
+      for(const [left,right] of [[.10,.20],[.11,.20],[.12,.21]]){
+        onProgress(94);
+        const image=contrastView(images[0],left,4,17,right);
+        const {data}=await worker.recognize(image);
+        const lines=(data.lines||[]).map(l=>({text:normalizeRecoveryText(l.text),clipped:!!l.bbox&&(l.bbox.y0<=2||l.bbox.y1>=image.height-2||l.bbox.x0<=1||l.bbox.x1>=image.width-1)}));
+        const parsed=parseMerchantProfile(lines.length?lines:normalizeRecoveryText(data.text));
+        cleanPasses.push(parsed);
+      }
+    }
+    const result=mergeMerchantRecovery(base,cleanPasses);
+    console.info('[L-Rekap Merchant OCR] fields:',Object.keys(result.fields).length,'review:',Object.keys(result.reviewOptions).length);
     if(debug)console.log('[Merchant OCR final JSON]',JSON.stringify({...safeMerchantDiagnostic(result),ms:Math.round(performance.now()-started)},null,2));
     onProgress(100);return result;
   }finally{if(worker)await worker.terminate().catch(()=>{});}
